@@ -1,5 +1,7 @@
 # The Clerk
 
+<img src="assets/the-clerk.svg" alt="The Clerk app mark" width="72" height="72">
+
 The Clerk is a local Rust PDF workbench. It has a desktop interface and a command-line entry point. Files are processed on the device; the app does not upload documents.
 
 ## Run

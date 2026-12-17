@@ -21,6 +21,88 @@ const MINT: Color32 = Color32::from_rgb(204, 246, 224);
 const CANVAS: Color32 = Color32::from_rgb(244, 247, 246);
 const LINE: Color32 = Color32::from_rgb(212, 222, 218);
 const ERROR: Color32 = Color32::from_rgb(160, 41, 30);
+// The letterform in assets/the-clerk.svg, sampled from the same cubic curves
+// for the sidebar and the native window icon. The lower terminal opens a
+// little wider, and the rounded stroke stays readable at small icon sizes.
+fn clerk_letter() -> Vec<egui::Pos2> {
+    let mut points = vec![egui::pos2(45.0, 21.0)];
+    for [b, c, d] in [
+        [(41.5, 17.7), (37.0, 16.0), (32.0, 16.0)],
+        [(22.5, 16.0), (15.5, 22.9), (15.5, 32.0)],
+        [(15.5, 41.1), (22.5, 48.0), (32.0, 48.0)],
+        [(37.0, 48.0), (41.0, 46.3), (44.0, 43.0)],
+    ] {
+        let a = *points.last().unwrap();
+        let (b, c, d) = (
+            egui::vec2(b.0, b.1),
+            egui::vec2(c.0, c.1),
+            egui::vec2(d.0, d.1),
+        );
+        for i in 1..=12 {
+            let t = i as f32 / 12.0;
+            let u = 1.0 - t;
+            let sample = a.to_vec2() * u.powi(3)
+                + b * (3.0 * u * u * t)
+                + c * (3.0 * u * t * t)
+                + d * t.powi(3);
+            points.push(sample.to_pos2());
+        }
+    }
+    points
+}
+
+// Supersampled native window raster, with no SVG runtime dependency.
+fn clerk_icon() -> egui::IconData {
+    const SIZE: u32 = 64;
+    let mut rgba = Vec::with_capacity((SIZE * SIZE * 4) as usize);
+    let points = clerk_letter();
+    let path: Vec<_> = points
+        .windows(2)
+        .map(|pair| {
+            let a = pair[0];
+            let delta = pair[1] - a;
+            (a, delta, delta.length_sq().recip())
+        })
+        .collect();
+    for y in 0..SIZE {
+        for x in 0..SIZE {
+            let mut rgb = [0u32; 3];
+            let mut count = 0;
+            for j in 0..4 {
+                for i in 0..4 {
+                    let px = x as f32 + (i as f32 + 0.5) * 0.25;
+                    let py = y as f32 + (j as f32 + 0.5) * 0.25;
+                    if (px - px.clamp(15.0, 49.0)).powi(2) + (py - py.clamp(15.0, 49.0)).powi(2)
+                        > 225.0
+                    {
+                        continue;
+                    }
+                    let p = egui::pos2(px, py);
+                    let color = if path.iter().any(|&(a, delta, inv)| {
+                        let rel = p - a;
+                        let t = (rel.dot(delta) * inv).clamp(0.0, 1.0);
+                        (rel - t * delta).length_sq() <= 16.0
+                    }) {
+                        Color32::WHITE
+                    } else {
+                        ACCENT
+                    };
+                    for (sum, channel) in rgb.iter_mut().zip(color.to_array()) {
+                        *sum += u32::from(channel);
+                    }
+                    count += 1;
+                }
+            }
+            rgba.extend(rgb.map(|value| (value / count.max(1)) as u8));
+            rgba.push(((count * 255 + 8) / 16) as u8);
+        }
+    }
+    egui::IconData {
+        rgba,
+        width: SIZE,
+        height: SIZE,
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Tool {
@@ -343,16 +425,21 @@ impl Clerk {
 
     fn navigation(&mut self, ui: &mut Ui) {
         ui.horizontal(|ui| {
-            let (logo, _) = ui.allocate_exact_size(vec2(31.0, 32.0), egui::Sense::hover());
+            let (logo, _) = ui.allocate_exact_size(vec2(32.0, 32.0), egui::Sense::hover());
             let painter = ui.painter();
-            painter.rect_filled(logo.shrink2(vec2(2.0, 0.0)), 5, MINT);
-            for (y, width) in [(9.0, 13.0), (15.0, 16.0), (21.0, 10.0)] {
-                let left = logo.min + vec2(8.0, y);
-                painter.line_segment(
-                    [left, left + vec2(width, 0.0)],
-                    Stroke::new(2.0_f32, ACCENT),
-                );
+            painter.rect_filled(logo, 7.5, ACCENT);
+            let path: Vec<_> = clerk_letter()
+                .into_iter()
+                .map(|p| logo.min + p.to_vec2() * 0.5)
+                .collect();
+            if let (Some(&first), Some(&last)) = (path.first(), path.last()) {
+                painter.circle_filled(first, 2.0, Color32::WHITE);
+                painter.circle_filled(last, 2.0, Color32::WHITE);
             }
+            painter.add(egui::Shape::line(
+                path,
+                Stroke::new(4.0_f32, Color32::WHITE),
+            ));
             ui.label(RichText::new("The Clerk").size(23.0).strong().color(INK));
         });
         ui.add_space(12.0);
@@ -867,6 +954,7 @@ fn main() -> eframe::Result {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([900.0, 660.0])
             .with_min_inner_size([720.0, 520.0])
+            .with_icon(clerk_icon())
             .with_drag_and_drop(true),
         ..Default::default()
     };
@@ -884,6 +972,16 @@ fn main() -> eframe::Result {
 mod tests {
     use super::*;
     use egui::{Event, Modifiers, RawInput};
+
+    #[test]
+    fn window_icon_has_transparent_corners_and_an_open_letter_c() {
+        let icon = clerk_icon();
+        assert_eq!(icon.rgba.len(), 64 * 64 * 4);
+        assert_eq!(icon.rgba[3], 0);
+        let pixel = |x: usize, y: usize| &icon.rgba[4 * (64 * y + x)..][..4];
+        assert_eq!(pixel(15, 32), Color32::WHITE.to_array());
+        assert_eq!(pixel(45, 32), ACCENT.to_array());
+    }
 
     #[test]
     fn paths_and_settings_reach_the_cli_without_a_shell() {
