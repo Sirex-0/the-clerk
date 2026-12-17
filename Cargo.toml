@@ -1,0 +1,25 @@
+[package]
+name = "the-clerk"
+version = "0.1.0"
+edition = "2021"
+default-run = "the-clerk"
+
+[features]
+default = []
+desktop = ["dep:eframe", "dep:rfd"]
+
+[dependencies]
+anyhow = "1"
+lopdf = "0.38"
+tempfile = "3"
+image = { version = "0.25", default-features = false, features = ["jpeg"] }
+zip = { version = "2.4.2", default-features = false, features = ["deflate"] }
+calamine = "0.31"
+scraper = { version = "0.23", default-features = false }
+eframe = { version = "0.31", default-features = false, features = ["default_fonts", "glow", "x11", "wayland"], optional = true }
+rfd = { version = "0.15", optional = true }
+
+[[bin]]
+name = "the-clerk-gui"
+path = "src/bin/the-clerk-gui.rs"
+required-features = ["desktop"]
