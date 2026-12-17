@@ -21,6 +21,7 @@ use super::{Clerk, JobSuccess, Tool, ACCENT, INK, LINE, MUTED, SELECTED};
 mod inline_canvas;
 mod inline_state;
 mod page_rail;
+mod tool_search;
 #[cfg(windows)]
 mod windows_preview;
 
@@ -37,6 +38,7 @@ const ORGANIZE: &[(Tool, &str)] = &[
     (Tool::Rotate, "Rotate"),
     (Tool::Crop, "Crop"),
     (Tool::Number, "Page numbers"),
+    (Tool::Merge, "Merge PDFs"),
 ];
 const OFFICE_EXPORTS: &[(Tool, &str)] = &[
     (Tool::Word, "Word"),
@@ -44,6 +46,10 @@ const OFFICE_EXPORTS: &[(Tool, &str)] = &[
     (Tool::Slides, "PowerPoint"),
 ];
 const OTHER_EXPORTS: &[(Tool, &str)] = &[(Tool::Jpg, "JPG"), (Tool::Html, "HTML")];
+const DOCUMENT_TOOLS: &[(Tool, &str)] =
+    &[(Tool::Optimize, "Optimize PDF"), (Tool::Ocr, "OCR a scan")];
+const MULTI_DOCUMENT_TOOLS: &[(Tool, &str)] =
+    &[(Tool::Compare, "Compare PDFs"), (Tool::Merge, "Merge PDFs")];
 const PROTECT: &[(Tool, &str)] = &[
     (Tool::Protect, "Password protect"),
     (Tool::Unlock, "Unlock"),
@@ -57,6 +63,7 @@ enum Tab {
     Convert,
     View,
     Protect,
+    Tools,
 }
 
 fn tool_tab(tool: Tool) -> Option<Tab> {
@@ -66,6 +73,8 @@ fn tool_tab(tool: Tool) -> Option<Tab> {
         (Tab::Convert, OFFICE_EXPORTS),
         (Tab::Convert, OTHER_EXPORTS),
         (Tab::Protect, PROTECT),
+        (Tab::Tools, DOCUMENT_TOOLS),
+        (Tab::Tools, MULTI_DOCUMENT_TOOLS),
     ]
     .into_iter()
     .find_map(|(tab, tools)| {
@@ -119,6 +128,7 @@ pub(super) struct EditWorkspace {
     error: Option<String>,
     pages_hidden: bool,
     rail: page_rail::Rail,
+    tool_search: tool_search::ToolSearch,
 }
 
 impl EditWorkspace {
@@ -142,6 +152,10 @@ impl EditWorkspace {
 
     pub(super) fn inline_selected(&self) -> bool {
         self.inline.selected
+    }
+
+    pub(super) fn has_pending_inline_edit(&self) -> bool {
+        self.inline.has_field() || self.inline.staged_page().is_some()
     }
 
     pub(super) fn inline_issue(&self) -> Option<&'static str> {
@@ -695,9 +709,10 @@ fn quiet(ui: &mut Ui, text: &str) -> egui::Response {
 
 fn destination(app: &mut Clerk, ui: &mut Ui) {
     ui.separator();
-    let label = match tool_tab(app.job.tool) {
-        Some(Tab::Convert) if app.job.tool == Tool::Jpg => "Export folder",
-        Some(Tab::Convert) => "Save export",
+    let label = match app.job.tool {
+        Tool::Compare => "Save HTML report",
+        Tool::Jpg => "Export folder",
+        Tool::Word | Tool::Excel | Tool::Slides | Tool::Html => "Save export",
         _ => "Save a copy",
     };
     ui.label(RichText::new(label).strong());
@@ -969,6 +984,7 @@ fn inspector(app: &mut Clerk, ui: &mut Ui) {
         let heading = match tool_tab(app.job.tool) {
             Some(Tab::Convert) => "EXPORT OPTIONS",
             Some(Tab::Protect) => "SECURITY OPTIONS",
+            Some(Tab::Tools) => "TOOL OPTIONS",
             _ => "EDIT CONTROLS",
         };
         ui.label(RichText::new(heading).small().strong().color(ACCENT));
@@ -1019,6 +1035,88 @@ fn commands(app: &mut Clerk, ui: &mut Ui, tools: &[(Tool, &str)]) {
     }
 }
 
+fn choose_inline_edit(app: &mut Clerk) {
+    if app.job.tool != Tool::Replace {
+        app.choose_tool(Tool::Replace);
+    }
+    app.edit_workspace.enter_inline();
+    app.status = None;
+}
+
+fn choose_pdf_tool(app: &mut Clerk, tool: Tool) {
+    if tool == Tool::Batch {
+        let sources = app
+            .job
+            .inputs
+            .first()
+            .map(PathBuf::from)
+            .into_iter()
+            .collect();
+        app.choose_tool(Tool::Batch);
+        app.batch.queue_files(sources);
+        app.drop_notice = Some("Review the batch queue. Nothing runs until you start it.".into());
+    } else if tool == Tool::Replace {
+        select_find_replace(app);
+    } else if app.job.tool != tool || app.edit_workspace.viewing() {
+        app.choose_tool(tool);
+    }
+}
+
+fn pick_second_pdf(app: &mut Clerk) {
+    #[cfg(not(test))]
+    let selection = rfd::FileDialog::new()
+        .set_title("Choose the other PDF version")
+        .add_filter("PDF document", &["pdf"])
+        .pick_file();
+    #[cfg(test)]
+    let selection = app.test_pdf_selection.take();
+    if let Some(path) = selection {
+        app.add_files(vec![path]);
+    }
+}
+
+fn multi_pdf_inputs(app: &mut Clerk, ui: &mut Ui) {
+    section(ui, |ui| {
+        let compare = app.job.tool == Tool::Compare;
+        ui.horizontal_wrapped(|ui| {
+            let title = if compare {
+                "PDF versions"
+            } else {
+                "PDFs to merge"
+            };
+            ui.label(RichText::new(title).size(16.0).strong().color(INK));
+            if compare {
+                if app.job.inputs.len() < 2 && ui.button("Choose second PDF…").clicked() {
+                    pick_second_pdf(app);
+                }
+            } else if ui.button("Add PDFs…").clicked() {
+                app.browse();
+            }
+        });
+        if compare {
+            ui.label(
+                RichText::new(
+                    "Before is the open PDF. Add the After version to create a visual HTML report.",
+                )
+                .small()
+                .color(MUTED),
+            );
+        }
+        let can_reorder = !app.edit_workspace.has_pending_inline_edit();
+        ui.add_enabled_ui(can_reorder, |ui| app.input_list(ui));
+        if !can_reorder {
+            ui.label(
+                RichText::new(
+                    "Resume and save or discard the text draft before removing or reordering PDFs.",
+                )
+                .small()
+                .color(MUTED),
+            );
+        }
+    });
+    ui.add_space(8.0);
+}
+
 fn ribbon(app: &mut Clerk, ui: &mut Ui, source: Option<&Path>) -> bool {
     let mut home = false;
     Frame::new()
@@ -1027,7 +1125,7 @@ fn ribbon(app: &mut Clerk, ui: &mut Ui, source: Option<&Path>) -> bool {
         .corner_radius(8)
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 if let Some(source) = source {
                     Frame::new()
                         .fill(CANVAS)
@@ -1051,12 +1149,31 @@ fn ribbon(app: &mut Clerk, ui: &mut Ui, source: Option<&Path>) -> bool {
                 }
                 if ui
                     .add_enabled(
-                        !app.edit_workspace.inline.has_field(),
+                        !app.edit_workspace.has_pending_inline_edit(),
                         Button::new("Open PDF…").frame(false),
                     )
+                    .on_disabled_hover_text("Save or discard the current text draft before opening a different PDF.")
                     .clicked()
                 {
-                    app.browse();
+                    app.pick_pdf_to_edit();
+                }
+                if let Some(source) = source {
+                    if quiet(ui, "Copy source path").on_hover_text("Copy the open PDF’s path to the clipboard").clicked() {
+                        ui.ctx().copy_text(source.to_string_lossy().into_owned());
+                    }
+                }
+                if app.edit_workspace.inline.staged_page().is_some()
+                    && (app.job.tool != Tool::Replace || !app.edit_workspace.inline_selected() || app.edit_workspace.viewing())
+                    && ui.button("Resume text draft").on_hover_text("Return to the existing unsaved direct edit").clicked()
+                {
+                    choose_inline_edit(app);
+                }
+                let enabled = !app.edit_workspace.inline.has_field() && app.worker.is_none();
+                if let Some(action) = app.edit_workspace.tool_search.show(ui, enabled) {
+                    match action {
+                        tool_search::SearchAction::EditTextOnPage => choose_inline_edit(app),
+                        tool_search::SearchAction::Tool(tool) => choose_pdf_tool(app, tool),
+                    }
                 }
             });
             ui.separator();
@@ -1073,6 +1190,7 @@ fn ribbon(app: &mut Clerk, ui: &mut Ui, source: Option<&Path>) -> bool {
                     (Tab::Convert, "Convert", Tool::Word),
                     (Tab::View, "View", Tool::Replace),
                     (Tab::Protect, "Protect", Tool::Protect),
+                    (Tab::Tools, "Tools", Tool::Optimize),
                 ] {
                     let current = if app.edit_workspace.viewing {
                         Tab::View
@@ -1134,11 +1252,7 @@ fn ribbon(app: &mut Clerk, ui: &mut Ui, source: Option<&Path>) -> bool {
                         let is_text = app.job.tool == Tool::Replace;
                         let inline = is_text && app.edit_workspace.inline_selected();
                         if ui.selectable_label(inline, "Edit text on page").clicked() && !inline {
-                            if !is_text {
-                                app.choose_tool(Tool::Replace);
-                            }
-                            app.edit_workspace.enter_inline();
-                            app.status = None;
+                            choose_inline_edit(app);
                         }
                         if ui
                             .add(Button::new("Find & Replace").selected(is_text && !inline))
@@ -1163,6 +1277,19 @@ fn ribbon(app: &mut Clerk, ui: &mut Ui, source: Option<&Path>) -> bool {
                         ui.label(RichText::new("IMAGES & WEB").small().strong().color(MUTED));
                         commands(app, ui, OTHER_EXPORTS);
                     }
+                    Tab::Tools => {
+                        ui.label(RichText::new("THIS PDF").small().strong().color(MUTED));
+                        commands(app, ui, DOCUMENT_TOOLS);
+                        ui.separator();
+                        ui.label(RichText::new("MULTIPLE FILES").small().strong().color(MUTED));
+                        commands(app, ui, MULTI_DOCUMENT_TOOLS);
+                        if ui.add_enabled(!app.edit_workspace.inline.has_field(), Button::new("Batch tools").frame(false))
+                            .on_hover_text("Open the batch queue with the current PDF selected; no job starts automatically")
+                            .clicked()
+                        {
+                            choose_pdf_tool(app, Tool::Batch);
+                        }
+                    }
                     Tab::View => {}
                 }
             });
@@ -1173,11 +1300,21 @@ fn ribbon(app: &mut Clerk, ui: &mut Ui, source: Option<&Path>) -> bool {
 pub(super) fn show(app: &mut Clerk, ui: &mut Ui) {
     let before = app.job.inputs.first().map(PathBuf::from);
     if ribbon(app, ui, before.as_deref()) {
+        app.edit_workspace.tool_search.close(ui.ctx());
         app.go_home();
+        return;
+    }
+    if !supports(app.job.tool) {
+        app.edit_workspace.tool_search.close(ui.ctx());
         return;
     }
     if app.job.tool != Tool::Replace {
         app.edit_workspace.leave_inline();
+    }
+    if app.job.tool != Tool::Replace {
+        if let Some(notice) = app.edit_workspace.inline.transition_notice {
+            ui.label(RichText::new(notice).small().color(MUTED));
+        }
     }
     ui.add_space(8.0);
     let viewport = ui.available_height();
@@ -1222,6 +1359,7 @@ fn body(app: &mut Clerk, ui: &mut Ui, viewport: f32) {
                 Some(Tab::Convert) => "Convert a PDF",
                 Some(Tab::Organize) => "Organize a PDF",
                 Some(Tab::Protect) => "Protect a PDF",
+                Some(Tab::Tools) => app.job.tool.details().0,
                 _ => "Edit PDF",
             };
             ui.label(RichText::new(title).size(32.0).strong());
@@ -1280,6 +1418,14 @@ fn body(app: &mut Clerk, ui: &mut Ui, viewport: f32) {
             destination(app, ui);
         });
         return;
+    }
+    if matches!(app.job.tool, Tool::Compare | Tool::Merge) {
+        multi_pdf_inputs(app, ui);
+        if app.job.inputs.first().map(Path::new) != Some(source.as_path()) {
+            // Removing/reordering input versions may change the document
+            // shown on the next frame. Never paint mismatched controls.
+            return;
+        }
     }
     let width = ui.available_width();
     if width >= 610.0 {
@@ -1378,6 +1524,83 @@ mod tests {
             vec![Event::PointerMoved(pos), pointer(true)],
         );
         let _ = frame_at(app, ctx, width, vec![pointer(false)]);
+    }
+
+    #[test]
+    fn ribbon_tools_keep_the_document_and_open_real_second_pdf_and_batch_routes() -> Result<()> {
+        let ctx = egui::Context::default();
+        super::super::configure(&ctx);
+        let folder = tempfile::tempdir()?;
+        let before = folder.path().join("Before sample.pdf");
+        let after = folder.path().join("After sample.pdf");
+        fs::write(&before, b"synthetic first input")?;
+        fs::write(&after, b"synthetic second input")?;
+        let mut app = Clerk::default();
+        app.open_pdf_for_editing(before.clone());
+
+        let layout = frame(&mut app, &ctx, vec![]);
+        assert!(position(&layout, "Search tools").is_some());
+        click(&mut app, &ctx, &layout, "Tools");
+        assert!(app.job.tool == Tool::Optimize);
+        assert_eq!(
+            app.job.inputs.first().map(Path::new),
+            Some(before.as_path())
+        );
+        let layout = frame(&mut app, &ctx, vec![]);
+        for label in [
+            "Optimize PDF",
+            "OCR a scan",
+            "Compare PDFs",
+            "Merge PDFs",
+            "Batch tools",
+        ] {
+            assert!(position(&layout, label).is_some(), "{label} is missing");
+        }
+        click(&mut app, &ctx, &layout, "OCR a scan");
+        assert!(app.job.tool == Tool::Ocr);
+        assert_eq!(
+            app.job.inputs.first().map(Path::new),
+            Some(before.as_path())
+        );
+        assert!(app.job.output.ends_with("-searchable.pdf"));
+        assert!(app.worker.is_none());
+
+        let layout = frame(&mut app, &ctx, vec![]);
+        click(&mut app, &ctx, &layout, "Compare PDFs");
+        assert!(app.job.tool == Tool::Compare);
+        assert_eq!(
+            app.job.inputs.first().map(Path::new),
+            Some(before.as_path())
+        );
+        assert_eq!(app.job.inputs.len(), 1);
+        app.test_pdf_selection = Some(after.clone());
+        let layout = frame(&mut app, &ctx, vec![]);
+        assert!(position(&layout, "Choose second PDF…").is_some());
+        click(&mut app, &ctx, &layout, "Choose second PDF…");
+        assert_eq!(
+            app.job.inputs.iter().map(Path::new).collect::<Vec<_>>(),
+            [before.as_path(), after.as_path()]
+        );
+        assert!(app.job.output.ends_with("-comparison.html"));
+        let layout = frame(&mut app, &ctx, vec![]);
+        for label in ["Save HTML report", "Before", "After ", "Save report"] {
+            assert!(position(&layout, label).is_some(), "{label} is missing");
+        }
+        assert!(app.worker.is_none());
+        click(&mut app, &ctx, &layout, "Batch tools");
+        assert!(app.job.tool == Tool::Batch);
+        assert!(!app.batch.is_running());
+        let layout = frame(&mut app, &ctx, vec![]);
+        assert!(
+            position(&layout, "Before sample.pdf").is_some(),
+            "the original was not queued"
+        );
+        click(&mut app, &ctx, &layout, "Home");
+        assert!(app.surface == super::super::Surface::Home);
+        assert_eq!(fs::read(&before)?, b"synthetic first input");
+        assert_eq!(fs::read(&after)?, b"synthetic second input");
+        assert_eq!(fs::read_dir(folder.path())?.count(), 2);
+        Ok(())
     }
 
     #[test]

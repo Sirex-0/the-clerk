@@ -44,6 +44,8 @@ At the top of **Home**, **Quick tools** offers shortcuts to common tasks. Choose
 
 **Recent files** sits below Quick tools. Select a document card to reopen it, or **Manage history** to view, forget, or clear up to 12 paths stored on this device. Home shows up to six cards, with filenames and their immediate folders. First-page thumbnails come only from pages already opened in the editor during the current session. Other cards use a file-type cover. The history does not store document contents.
 
+An open PDF has **Edit**, **Organize**, **Convert**, **View**, **Protect**, and **Tools** tabs. **Tools** contains Optimize, OCR, Compare, Merge, and Batch. Compare treats the open PDF as **Before** and asks for the **After** PDF; opening Batch adds the current file to the queue without running it. **Search tools** (Ctrl+K on Windows) finds commands by name or common terms and opens their controls without applying them.
+
 ### Edit a PDF and save a copy
 
 1. On **Home**, choose **Edit PDF** and open a file. Under **Edit → Edit text on page**, click supported text in the preview. Type the replacement directly on the page and press **Enter** or select **Apply draft**. **Esc** closes the field without applying its changes.

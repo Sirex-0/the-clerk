@@ -736,6 +736,21 @@ impl Clerk {
     }
 
     fn open_pdf_for_editing(&mut self, path: PathBuf) {
+        if self.edit_workspace.has_pending_inline_edit() {
+            if self.job.inputs.first().map(Path::new) == Some(path.as_path()) {
+                // Opening the same document from Home simply resumes its edit.
+                if self.job.tool != Tool::Replace {
+                    self.choose_tool(Tool::Replace);
+                }
+                self.surface = Surface::Workspace;
+                self.edit_workspace.enter_inline();
+            } else {
+                self.status = Some(Err(anyhow::anyhow!(
+                    "Resume the current edit, then save or discard it before opening another PDF."
+                )));
+            }
+            return;
+        }
         self.choose_tool(Tool::Replace);
         self.edit_workspace.enter_inline();
         self.add_files(vec![path]);
@@ -794,6 +809,12 @@ impl Clerk {
     }
 
     fn drop_files(&mut self, mut files: Vec<PathBuf>) {
+        if self.edit_workspace.has_pending_inline_edit() {
+            self.status = Some(Err(anyhow::anyhow!(
+                "Save or discard the current text edit before dropping another file."
+            )));
+            return;
+        }
         let opening_from_home = self.surface == Surface::Home;
         if opening_from_home
             && files.len() == 1
@@ -2054,7 +2075,13 @@ impl Clerk {
                 }
             }
             if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::O)) {
-                if self.surface == Surface::Home {
+                if self.edit_workspace.has_pending_inline_edit() {
+                    self.status = Some(Err(anyhow::anyhow!(
+                        "Save or discard the current text edit before opening another file."
+                    )));
+                } else if self.surface == Surface::Home
+                    || gui_edit_workspace::supports(self.job.tool)
+                {
                     self.pick_pdf_to_edit();
                 } else {
                     self.browse();
