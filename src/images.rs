@@ -34,7 +34,7 @@ fn poppler(cmd: &mut Command) -> Result<Vec<u8>> {
 // Checking only the first page misses mixed-size documents and oversized plans.
 fn check_render_size(pdf: &Path, dpi: u32) -> Result<usize> {
     let info = poppler(
-        Command::new("pdfinfo")
+        crate::local_tools::command("pdfinfo")
             .args(["-f", "1", "-l"])
             .arg(MAX_PAGES.to_string())
             .arg(pdf),
@@ -99,7 +99,7 @@ pub fn pdf_to_jpg(input: &Path, output_dir: &Path, dpi: u32) -> Result<Vec<PathB
         .with_context(|| format!("Cannot create {}", output_dir.display()))?;
     let staging = tempfile::tempdir_in(absolute(output_dir)?)?;
     poppler(
-        Command::new("pdftoppm")
+        crate::local_tools::command("pdftoppm")
             .args(["-cropbox", "-jpeg", "-jpegopt", "quality=90", "-r"])
             .arg(dpi.to_string())
             .arg("-l")

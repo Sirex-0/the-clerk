@@ -1,0 +1,770 @@
+{
+  "repo": "https://repo.msys2.org/mingw/ucrt64",
+  "source_repo": "https://repo.msys2.org/mingw/sources",
+  "db_sha256": "9c3c876761dd19ee53ab08cad7b9e7fd8652fd980524d4d7f0ace31181a6bf4c",
+  "db_signer": "5F944B027F7FE2091985AA2EFA11531AA0AA7F57",
+  "packages": [
+    {
+      "name": "mingw-w64-ucrt-x86_64-brotli",
+      "version": "1.2.1-2",
+      "license": [
+        "spdx:MIT"
+      ],
+      "sha256": "bbb3902c8d814bb32e8dee71859ec8742f74ed94ef3e8d2da23518caf329e168",
+      "size": 522187,
+      "archive": "mingw-w64-ucrt-x86_64-brotli-1.2.1-2-any.pkg.tar.zst",
+      "homepage": "https://github.com/google/brotli",
+      "source": "mingw-w64-brotli-1.2.1-2.src.tar.zst"
+    },
+    {
+      "name": "mingw-w64-ucrt-x86_64-bzip2",
+      "version": "1.0.8-4",
+      "license": [
+        "custom"
+      ],
+      "sha256": "f03a2174034ddd2d96cecd34f617c5f8e2ef86c812b8d2bb3b8875257f2c8bfa",
+      "size": 94396,
+      "archive": "mingw-w64-ucrt-x86_64-bzip2-1.0.8-4-any.pkg.tar.zst",
+      "homepage": "https://sourceware.org/bzip2/",
+      "source": "mingw-w64-bzip2-1.0.8-4.src.tar.zst"
+    },
+    {
+      "name": "mingw-w64-ucrt-x86_64-ca-certificates",
+      "version": "20261123-2",
+      "license": [
+        "MPL",
+        "GPL"
+      ],
+      "sha256": "115709532a5db44918bba5c9d02fe12773963d7a9ec86051c3b34f1e2cd3ec74",
+      "size": 397210,
+      "archive": "mingw-w64-ucrt-x86_64-ca-certificates-20261123-2-any.pkg.tar.zst",
+      "homepage": "https://www.mozilla.org/en-US/about/governance/policies/security-group/certs/",
+      "source": "mingw-w64-ca-certificates-20261123-2.src.tar.zst"
+    },
+    {
+      "name": "mingw-w64-ucrt-x86_64-cairo",
+      "version": "1.18.6-2",
+      "license": [
+        "spdx:LGPL-2.1-or-later OR MPL-1.1"
+      ],
+      "sha256": "021c0a4d1df463d08d0cac170818a7cbaccaa5b09ac6edc7948e461cb5a46e85",
+      "size": 893167,
+      "archive": "mingw-w64-ucrt-x86_64-cairo-1.18.6-2-any.pkg.tar.zst",
+      "homepage": "https://cairographics.org/",
+      "source": "mingw-w64-cairo-1.18.6-2.src.tar.zst"
+    },
+    {
+      "name": "mingw-w64-ucrt-x86_64-cc-libs",
+      "version": "16.2.0-7",
+      "license": [
+        "spdx:GPL-3.0-or-later WITH GCC-exception-3.1 AND GFDL-1.3-or-later"
+      ],
+      "sha256": "bf7dea230d49527d4634cb959a9e500b0f15f44e8ccfc690b99cba2299f17797",
+      "size": 2359,
+      "archive": "mingw-w64-ucrt-x86_64-cc-libs-16.2.0-7-any.pkg.tar.zst",
+      "homepage": "https://gcc.gnu.org",
+      "source": "mingw-w64-gcc-16.2.0-7.src.tar.zst"
+    },
+    {
+      "name": "mingw-w64-ucrt-x86_64-curl",
+      "version": "8.24.0-1",
+      "license": [
+        "spdx:MIT"
+      ],
+      "sha256": "e0d2d2a3b89cc3b61e7fd19199ba22fd0754279058fc35fb20ac5a73c515f653",
+      "size": 2179917,
+      "archive": "mingw-w64-ucrt-x86_64-curl-8.24.0-1-any.pkg.tar.zst",
+      "homepage": "https://curl.se/",
+      "source": "mingw-w64-curl-8.24.0-1.src.tar.zst"
+    },
+    {
+      "name": "mingw-w64-ucrt-x86_64-expat",
+      "version": "2.11.0-1",
+      "license": [
+        "spdx:MIT"
+      ],
+      "sha256": "7bdbb4069fa5540252e03dd91e4914278d1f3735514da7adf45396fba071e7a7",
+      "size": 205658,
+      "archive": "mingw-w64-ucrt-x86_64-expat-2.11.0-1-any.pkg.tar.zst",
+      "homepage": "https://libexpat.github.io/",
+      "source": "mingw-w64-expat-2.11.0-1.src.tar.zst"
+    },
+    {
+      "name": "mingw-w64-ucrt-x86_64-fontconfig",
+      "version": "2.18.4-1",
+      "license": [
+        "custom"
+      ],
+      "sha256": "27e97626d0c9198f4967a8256c98f3ed4f46ec82956dc671cbc2c1de631e45de",
+      "size": 301262,
+      "archive": "mingw-w64-ucrt-x86_64-fontconfig-2.18.4-1-any.pkg.tar.zst",
+      "homepage": "https://wiki.freedesktop.org/www/Software/fontconfig/",
+      "source": "mingw-w64-fontconfig-2.18.4-1.src.tar.zst"
+    },
+    {
+      "name": "mingw-w64-ucrt-x86_64-freetype",
+      "version": "2.15.0-1",
+      "license": [
+        "spdx:GPL-2.0-or-later OR FTL"
+      ],
+      "sha256": "a9a691f71d1a553099c54ca666e611abfb2b4ff08dae24f2a5af72e22a7e5feb",
+      "size": 640235,
+      "archive": "mingw-w64-ucrt-x86_64-freetype-2.15.0-1-any.pkg.tar.zst",
+      "homepage": "https://www.freetype.org/",
+      "source": "mingw-w64-freetype-2.15.0-1.src.tar.zst"
+    },
+    {
+      "name": "mingw-w64-ucrt-x86_64-gettext-runtime",
+      "version": "1.0-1",
+      "license": [
+        "spdx:GPL-3.0-or-later AND LGPL-2.1-or-later"
+      ],
+      "sha256": "ba693dda4ac375af76ce481ff3a6e7481286546cc7dc6d56c7021dae34084157",
+      "size": 417977,
+      "archive": "mingw-w64-ucrt-x86_64-gettext-runtime-1.0-1-any.pkg.tar.zst",
+      "homepage": "https://www.gnu.org/software/gettext/",
+      "source": "mingw-w64-gettext-1.0-1.src.tar.zst"
+    },
+    {
+      "name": "mingw-w64-ucrt-x86_64-giflib",
+      "version": "6.1.3-2",
+      "license": [
+        "spdx:MIT"
+      ],
+      "sha256": "13454826342505ddff8f38e2646bb1ce70ad3356778a8a0142815e6e4ac2ec4e",
+      "size": 115045,
+      "archive": "mingw-w64-ucrt-x86_64-giflib-6.1.3-2-any.pkg.tar.zst",
+      "homepage": "https://sourceforge.net/projects/giflib/",
+      "source": "mingw-w64-giflib-6.1.3-2.src.tar.zst"
+    },
+    {
+      "name": "mingw-w64-ucrt-x86_64-glib2",
+      "version": "2.90.2-2",
+      "license": [
+        "spdx:LGPL-2.1-or-later"
+      ],
+      "sha256": "a14bb884f790219db1210b2d259b96c354327ce2b9ac0794f179e23885237629",
+      "size": 8298731,
+      "archive": "mingw-w64-ucrt-x86_64-glib2-2.90.2-2-any.pkg.tar.zst",
+      "homepage": "https://gitlab.gnome.org/GNOME/glib",
+      "source": "mingw-w64-glib2-2.90.2-2.src.tar.zst"
+    },
+    {
+      "name": "mingw-w64-ucrt-x86_64-gmp",
+      "version": "6.3.0-3",
+      "license": [
+        "spdx:LGPL-3.0-or-later AND GPL-2.0-or-later"
+      ],
+      "sha256": "c9b9a57e997e450ce420adc8878aac8a5625b918f40eba399a38b0d2cbc5aa91",
+      "size": 702295,
+      "archive": "mingw-w64-ucrt-x86_64-gmp-6.3.0-3-any.pkg.tar.zst",
+      "homepage": "https://gmplib.org/",
+      "source": "mingw-w64-gmp-6.3.0-3.src.tar.zst"
+    },
+    {
+      "name": "mingw-w64-ucrt-x86_64-gnutls",
+      "version": "3.8.14-1",
+      "license": [
+        "spdx:GPL-3.0-or-later",
+        "spdx:LGPL-2.1-or-later"
+      ],
+      "sha256": "830c3dad6434b2a68a13178474761df8e417f53c43e0101fe110057246240460",
+      "size": 2414981,
+      "archive": "mingw-w64-ucrt-x86_64-gnutls-3.8.14-1-any.pkg.tar.zst",
+      "homepage": "https://www.gnutls.org/",
+      "source": "mingw-w64-gnutls-3.8.14-1.src.tar.zst"
+    },
+    {
+      "name": "mingw-w64-ucrt-x86_64-graphite2",
+      "version": "1.3.15-1",
+      "license": [
+        "spdx:LGPL-2.1-or-later"
+      ],
+      "sha256": "34ca1f88bff10ef182a6b1c8e5622d5029f13b05748e361af13b552b422ea849",
+      "size": 152553,
+      "archive": "mingw-w64-ucrt-x86_64-graphite2-1.3.15-1-any.pkg.tar.zst",
+      "homepage": "https://github.com/silnrsi/graphite",
+      "source": "mingw-w64-graphite2-1.3.15-1.src.tar.zst"
+    },
+    {
+      "name": "mingw-w64-ucrt-x86_64-harfbuzz",
+      "version": "15.2.0-2",
+      "license": [
+        "spdx:MIT"
+      ],
+      "sha256": "70fc614d535313c5b5476b79f3febf8486172b8e3cb99ef42f0f8cb9aa4642a1",
+      "size": 5884850,
+      "archive": "mingw-w64-ucrt-x86_64-harfbuzz-15.2.0-2-any.pkg.tar.zst",
+      "homepage": "https://harfbuzz.github.io/",
+      "source": "mingw-w64-harfbuzz-15.2.0-2.src.tar.zst"
+    },
+    {
+      "name": "mingw-w64-ucrt-x86_64-icu",
+      "version": "79.1-1",
+      "license": [
+        "spdx:ICU"
+      ],
+      "sha256": "cad5bd462c47590c20431d6d4925ea1b4708be4f9fa491bafd91dbf927ca12f4",
+      "size": 31262453,
+      "archive": "mingw-w64-ucrt-x86_64-icu-79.1-1-any.pkg.tar.zst",
+      "homepage": "https://icu.unicode.org/home/",
+      "source": "mingw-w64-icu-79.1-1.src.tar.zst"
+    },
+    {
+      "name": "mingw-w64-ucrt-x86_64-jbigkit",
+      "version": "2.2-1",
+      "license": [
+        "spdx:GPL-2.0"
+      ],
+      "sha256": "19cca297cc393036972d6cef1c42e63271241a3334df4e573c980f05b2a825ad",
+      "size": 122602,
+      "archive": "mingw-w64-ucrt-x86_64-jbigkit-2.2-1-any.pkg.tar.zst",
+      "homepage": "https://www.cl.cam.ac.uk/~mgk25/jbigkit/",
+      "source": "mingw-w64-jbigkit-2.2-1.src.tar.zst"
+    },
+    {
+      "name": "mingw-w64-ucrt-x86_64-lcms2",
+      "version": "2.20-1",
+      "license": [
+        "spdx:MIT AND GPL-3.0-or-later"
+      ],
+      "sha256": "4e1d12047e72c63832f2b50c2fc87c7ec9d2e5a8bd40ce6e820ccbeedf2e7b8f",
+      "size": 400105,
+      "archive": "mingw-w64-ucrt-x86_64-lcms2-2.20-1-any.pkg.tar.zst",
+      "homepage": "https://www.littlecms.com/color-engine/",
+      "source": "mingw-w64-lcms2-2.20-1.src.tar.zst"
+    },
+    {
+      "name": "mingw-w64-ucrt-x86_64-leptonica",
+      "version": "1.87.0-2",
+      "license": [
+        "spdx:BSD-2-Clause"
+      ],
+      "sha256": "2bdd380afc8d0eadb510224b470f1d7655990d34de67dffd3f1d85298008c16d",
+      "size": 1315714,
+      "archive": "mingw-w64-ucrt-x86_64-leptonica-1.87.0-2-any.pkg.tar.zst",
+      "homepage": "http://www.leptonica.org",
+      "source": "mingw-w64-leptonica-1.87.0-2.src.tar.zst"
+    },
+    {
+      "name": "mingw-w64-ucrt-x86_64-lerc",
+      "version": "4.3.1-1",
+      "license": [
+        "spdx:Apache-2.0"
+      ],
+      "sha256": "80336f65b73bf6eaa3e84581dc1ddfce8b6bdba2f53031c128bb764501bf9ed0",
+      "size": 376388,
+      "archive": "mingw-w64-ucrt-x86_64-lerc-4.3.1-1-any.pkg.tar.zst",
+      "homepage": "https://github.com/Esri/lerc",
+      "source": "mingw-w64-lerc-4.3.1-1.src.tar.zst"
+    },
+    {
+      "name": "mingw-w64-ucrt-x86_64-libarchive",
+      "version": "3.8.11-3",
+      "license": [
+        "spdx:BSD-2-Clause"
+      ],
+      "sha256": "36b448b5129fa5555092c9bf2b98da9cd53be810019218ec4f370ab3c578b59a",
+      "size": 2197054,
+      "archive": "mingw-w64-ucrt-x86_64-libarchive-3.8.11-3-any.pkg.tar.zst",
+      "homepage": "https://www.libarchive.org/",
+      "source": "mingw-w64-libarchive-3.8.11-3.src.tar.zst"
+    },
+    {
+      "name": "mingw-w64-ucrt-x86_64-libb2",
+      "version": "0.98.1-3",
+      "license": [
+        "custom:CC0"
+      ],
+      "sha256": "dfb554635119d3c46adb00c9d0c589bb38d1cb0781b10ecf31de07ce388bd0c0",
+      "size": 24592,
+      "archive": "mingw-w64-ucrt-x86_64-libb2-0.98.1-3-any.pkg.tar.zst",
+      "homepage": "https://blake2.net/",
+      "source": "mingw-w64-libb2-0.98.1-3.src.tar.zst"
+    },
+    {
+      "name": "mingw-w64-ucrt-x86_64-libdeflate",
+      "version": "1.27-1",
+      "license": [
+        "spdx:MIT"
+      ],
+      "sha256": "eb22af2c0fa5c4873073fbc5f3741cc153a494d9e39fbadf33f0d8983f69bbe4",
+      "size": 98620,
+      "archive": "mingw-w64-ucrt-x86_64-libdeflate-1.27-1-any.pkg.tar.zst",
+      "homepage": "https://github.com/ebiggers/libdeflate",
+      "source": "mingw-w64-libdeflate-1.27-1.src.tar.zst"
+    },
+    {
+      "name": "mingw-w64-ucrt-x86_64-libffi",
+      "version": "3.8.3-1",
+      "license": [
+        "spdx:MIT"
+      ],
+      "sha256": "b34142533d04a900377450afd19f634a520cb2bd22d44ab42bdd6de4c35191f5",
+      "size": 55126,
+      "archive": "mingw-w64-ucrt-x86_64-libffi-3.8.3-1-any.pkg.tar.zst",
+      "homepage": "https://sourceware.org/libffi",
+      "source": "mingw-w64-libffi-3.8.3-1.src.tar.zst"
+    },
+    {
+      "name": "mingw-w64-ucrt-x86_64-libgcc",
+      "version": "16.2.0-7",
+      "license": [
+        "spdx:GPL-3.0-or-later WITH GCC-exception-3.1 AND GFDL-1.3-or-later"
+      ],
+      "sha256": "bc0ae31c582e0847964b4c8c4b55bb2404a9b7ddce7ebf0b176b6693b76e0c62",
+      "size": 77135,
+      "archive": "mingw-w64-ucrt-x86_64-libgcc-16.2.0-7-any.pkg.tar.zst",
+      "homepage": "https://gcc.gnu.org",
+      "source": "mingw-w64-gcc-16.2.0-7.src.tar.zst"
+    },
+    {
+      "name": "mingw-w64-ucrt-x86_64-libgomp",
+      "version": "16.2.0-7",
+      "license": [
+        "spdx:GPL-3.0-or-later WITH GCC-exception-3.1 AND GFDL-1.3-or-later"
+      ],
+      "sha256": "ca3c10421830f19247c701bec9a2ac8f3d6514685c8c9d1733fd5c89fa2da3ef",
+      "size": 311448,
+      "archive": "mingw-w64-ucrt-x86_64-libgomp-16.2.0-7-any.pkg.tar.zst",
+      "homepage": "https://gcc.gnu.org",
+      "source": "mingw-w64-gcc-16.2.0-7.src.tar.zst"
+    },
+    {
+      "name": "mingw-w64-ucrt-x86_64-libiconv",
+      "version": "1.19.1-1",
+      "license": [
+        "spdx:LGPL-2.1-or-later",
+        "documentation:spdx:GPL-3.0-or-later"
+      ],
+      "sha256": "8a45dc317a285a036bddd79e01505d67b79e44ff49fc3f6e7177a5ea98d098cf",
+      "size": 742799,
+      "archive": "mingw-w64-ucrt-x86_64-libiconv-1.19.1-1-any.pkg.tar.zst",
+      "homepage": "https://www.gnu.org/software/libiconv/",
+      "source": "mingw-w64-libiconv-1.19.1-1.src.tar.zst"
+    },
+    {
+      "name": "mingw-w64-ucrt-x86_64-libidn2",
+      "version": "2.3.8-5",
+      "license": [
+        "spdx:GPL-2.0-or-later",
+        "spdx:LGPL-3.0-or-later"
+      ],
+      "sha256": "64d0be239a20c841919f5f3d085c77cb9c631e4ecbfcfb14ba7ca668b5026ebc",
+      "size": 173272,
+      "archive": "mingw-w64-ucrt-x86_64-libidn2-2.3.8-5-any.pkg.tar.zst",
+      "homepage": "https://www.gnu.org/software/libidn/#libidn2",
+      "source": "mingw-w64-libidn2-2.3.8-5.src.tar.zst"
+    },
+    {
+      "name": "mingw-w64-ucrt-x86_64-libjpeg-turbo",
+      "version": "3.2.1-1",
+      "license": [
+        "custom:BSD-like"
+      ],
+      "sha256": "8eed77c1e0d6de7f8822687f7b1dfa32cda09394806ef67b23399e63de1a92a6",
+      "size": 788153,
+      "archive": "mingw-w64-ucrt-x86_64-libjpeg-turbo-3.2.1-1-any.pkg.tar.zst",
+      "homepage": "https://libjpeg-turbo.virtualgl.org/",
+      "source": "mingw-w64-libjpeg-turbo-3.2.1-1.src.tar.zst"
+    },
+    {
+      "name": "mingw-w64-ucrt-x86_64-libpng",
+      "version": "1.6.59-2",
+      "license": [
+        "custom"
+      ],
+      "sha256": "6cc296f5029220e1a226c4bc50294212b20ab8fcabeb00b5a002667f4a882edc",
+      "size": 401066,
+      "archive": "mingw-w64-ucrt-x86_64-libpng-1.6.59-2-any.pkg.tar.zst",
+      "homepage": "http://www.libpng.org/pub/png/libpng.html",
+      "source": "mingw-w64-libpng-1.6.59-2.src.tar.zst"
+    },
+    {
+      "name": "mingw-w64-ucrt-x86_64-libpsl",
+      "version": "0.23.3-1",
+      "license": [
+        "spdx:MIT"
+      ],
+      "sha256": "3e7ff095afb0443626e3b8496d78431429675c6af683c3610268a92600ad5b22",
+      "size": 109428,
+      "archive": "mingw-w64-ucrt-x86_64-libpsl-0.23.3-1-any.pkg.tar.zst",
+      "homepage": "https://rockdaboot.github.io/libpsl/",
+      "source": "mingw-w64-libpsl-0.23.3-1.src.tar.zst"
+    },
+    {
+      "name": "mingw-w64-ucrt-x86_64-libssh2",
+      "version": "1.11.1-4",
+      "license": [
+        "spdx:BSD-3-Clause"
+      ],
+      "sha256": "ee2cff90a12579e42cc3fd1362097f46b32b1f61b19a9137c70d4afe0251f3a9",
+      "size": 439146,
+      "archive": "mingw-w64-ucrt-x86_64-libssh2-1.11.1-4-any.pkg.tar.zst",
+      "homepage": "https://libssh2.org/",
+      "source": "mingw-w64-libssh2-1.11.1-4.src.tar.zst"
+    },
+    {
+      "name": "mingw-w64-ucrt-x86_64-libstdc++",
+      "version": "16.2.0-7",
+      "license": [
+        "spdx:GPL-3.0-or-later WITH GCC-exception-3.1 AND GFDL-1.3-or-later"
+      ],
+      "sha256": "4dd4b216b0e92ffa160127dd50620372609e98cb219ff1c5dcb9b3fbfe153253",
+      "size": 795665,
+      "archive": "mingw-w64-ucrt-x86_64-libstdc++-16.2.0-7-any.pkg.tar.zst",
+      "homepage": "https://gcc.gnu.org",
+      "source": "mingw-w64-gcc-16.2.0-7.src.tar.zst"
+    },
+    {
+      "name": "mingw-w64-ucrt-x86_64-libtasn1",
+      "version": "4.21.0-2",
+      "license": [
+        "spdx:GPL-3.0-or-later AND LGPL-2.1-or-later"
+      ],
+      "sha256": "3aebc3458de49f6c8bc22aabcc9f8eddec643d8d01bd56f683aa1074b0998f6f",
+      "size": 200559,
+      "archive": "mingw-w64-ucrt-x86_64-libtasn1-4.21.0-2-any.pkg.tar.zst",
+      "homepage": "https://www.gnu.org/software/libtasn1/",
+      "source": "mingw-w64-libtasn1-4.21.0-2.src.tar.zst"
+    },
+    {
+      "name": "mingw-w64-ucrt-x86_64-libtiff",
+      "version": "4.7.2-2",
+      "license": [
+        "spdx:MIT"
+      ],
+      "sha256": "258e08a91e6b1703d41730ffe6080c2a40968fe90896b45716c1b41042775076",
+      "size": 709209,
+      "archive": "mingw-w64-ucrt-x86_64-libtiff-4.7.2-2-any.pkg.tar.zst",
+      "homepage": "https://libtiff.gitlab.io/libtiff/",
+      "source": "mingw-w64-libtiff-4.7.2-2.src.tar.zst"
+    },
+    {
+      "name": "mingw-w64-ucrt-x86_64-libunistring",
+      "version": "1.5-1",
+      "license": [
+        "spdx:LGPL-3.0-or-later OR GPL-3.0-or-later"
+      ],
+      "sha256": "4e95c884bba699a77973645ea39a106708c68011e40d793088a72e58ebbc25f5",
+      "size": 876487,
+      "archive": "mingw-w64-ucrt-x86_64-libunistring-1.5-1-any.pkg.tar.zst",
+      "homepage": "https://www.gnu.org/software/libunistring",
+      "source": "mingw-w64-libunistring-1.5-1.src.tar.zst"
+    },
+    {
+      "name": "mingw-w64-ucrt-x86_64-libwebp",
+      "version": "1.6.0-1",
+      "license": [
+        "spdx:BSD-3-Clause"
+      ],
+      "sha256": "34ff8396c403d484c8777ad49ad0fc06dfb94fadf6f14bcf84d50c45bc6fd17e",
+      "size": 623411,
+      "archive": "mingw-w64-ucrt-x86_64-libwebp-1.6.0-1-any.pkg.tar.zst",
+      "homepage": "https://developers.google.com/speed/webp/",
+      "source": "mingw-w64-libwebp-1.6.0-1.src.tar.zst"
+    },
+    {
+      "name": "mingw-w64-ucrt-x86_64-libwinpthread",
+      "version": "14.0.0.r777.g38da246f8-2",
+      "license": [
+        "spdx:MIT AND BSD-3-Clause"
+      ],
+      "sha256": "521ff237e112e56378d0a29457e88dabdccc1d8d1718d26cd813ab22e25ea875",
+      "size": 39344,
+      "archive": "mingw-w64-ucrt-x86_64-libwinpthread-14.0.0.r777.g38da246f8-2-any.pkg.tar.zst",
+      "homepage": "https://www.mingw-w64.org/",
+      "source": "mingw-w64-winpthreads-14.0.0.r777.g38da246f8-2.src.tar.zst"
+    },
+    {
+      "name": "mingw-w64-ucrt-x86_64-lz4",
+      "version": "1.11.1-3",
+      "license": [
+        "spdx:BSD-2-Clause AND GPL-2.0-or-later"
+      ],
+      "sha256": "0ecc9880b20cf7a1d82bf079a1b4272d9093abfa1a40a299cef4dd9bcf364d4e",
+      "size": 273451,
+      "archive": "mingw-w64-ucrt-x86_64-lz4-1.11.1-3-any.pkg.tar.zst",
+      "homepage": "https://lz4.github.io/lz4/",
+      "source": "mingw-w64-lz4-1.11.1-3.src.tar.zst"
+    },
+    {
+      "name": "mingw-w64-ucrt-x86_64-lzo2",
+      "version": "2.10-3",
+      "license": [
+        "spdx:GPL-2.0-or-later"
+      ],
+      "sha256": "717c8065996bea51543518a0d3ab46837bf9a990c41886348bd2fa9484ea23f3",
+      "size": 102253,
+      "archive": "mingw-w64-ucrt-x86_64-lzo2-2.10-3-any.pkg.tar.zst",
+      "homepage": "https://www.oberhumer.com/opensource/lzo",
+      "source": "mingw-w64-lzo2-2.10-3.src.tar.zst"
+    },
+    {
+      "name": "mingw-w64-ucrt-x86_64-nettle",
+      "version": "4.0-1",
+      "license": [
+        "spdx:GPL-2.0-or-later",
+        "spdx:LGPL-3.0-or-later"
+      ],
+      "sha256": "47b49f1723ef2c75ff3042b6e463910c47cdffa3342e175b6409fb9d630e64ed",
+      "size": 576939,
+      "archive": "mingw-w64-ucrt-x86_64-nettle-4.0-1-any.pkg.tar.zst",
+      "homepage": "https://www.lysator.liu.se/~nisse/nettle",
+      "source": "mingw-w64-nettle-4.0-1.src.tar.zst"
+    },
+    {
+      "name": "mingw-w64-ucrt-x86_64-nghttp2",
+      "version": "1.71.0-1",
+      "license": [
+        "spdx:MIT"
+      ],
+      "sha256": "ce394855ca96785b75ec9b8bf03de29cded23770228131c1dc459f96a2ff087e",
+      "size": 204020,
+      "archive": "mingw-w64-ucrt-x86_64-nghttp2-1.71.0-1-any.pkg.tar.zst",
+      "homepage": "https://nghttp2.org/",
+      "source": "mingw-w64-nghttp2-1.71.0-1.src.tar.zst"
+    },
+    {
+      "name": "mingw-w64-ucrt-x86_64-nghttp3",
+      "version": "1.19.0-1",
+      "license": [
+        "spdx:MIT"
+      ],
+      "sha256": "d2917a08bea179c0de58023d57fe8572f905b90f5d2f8d8798789bedfbbe5634",
+      "size": 139567,
+      "archive": "mingw-w64-ucrt-x86_64-nghttp3-1.19.0-1-any.pkg.tar.zst",
+      "homepage": "https://nghttp2.org/nghttp3/",
+      "source": "mingw-w64-nghttp3-1.19.0-1.src.tar.zst"
+    },
+    {
+      "name": "mingw-w64-ucrt-x86_64-ngtcp2",
+      "version": "1.26.0-3",
+      "license": [
+        "spdx:MIT"
+      ],
+      "sha256": "76e9803547b986f386d61b4dd2d6efd25ab51801a23e159b1f80d41f4157f9fc",
+      "size": 315683,
+      "archive": "mingw-w64-ucrt-x86_64-ngtcp2-1.26.0-3-any.pkg.tar.zst",
+      "homepage": "https://nghttp2.org/ngtcp2/",
+      "source": "mingw-w64-ngtcp2-1.26.0-3.src.tar.zst"
+    },
+    {
+      "name": "mingw-w64-ucrt-x86_64-nspr",
+      "version": "4.41-1",
+      "license": [
+        "spdx:MPL-2.0"
+      ],
+      "sha256": "c76f402993da9ea0650290cee289bc38e55b2edefb2a9f01fa71696bf8e917ef",
+      "size": 340157,
+      "archive": "mingw-w64-ucrt-x86_64-nspr-4.41-1-any.pkg.tar.zst",
+      "homepage": "https://developer.mozilla.org/en-US/docs/Mozilla/Projects/NSPR",
+      "source": "mingw-w64-nspr-4.41-1.src.tar.zst"
+    },
+    {
+      "name": "mingw-w64-ucrt-x86_64-nss",
+      "version": "3.135-1",
+      "license": [
+        "spdx:MPL-2.0"
+      ],
+      "sha256": "875a99ac295d7df35838e388e19d15aa9bb7dfc71da6e2bb677377d9188e7dc2",
+      "size": 3068270,
+      "archive": "mingw-w64-ucrt-x86_64-nss-3.135-1-any.pkg.tar.zst",
+      "homepage": "https://firefox-source-docs.mozilla.org/security/nss/index.html",
+      "source": "mingw-w64-nss-3.135-1.src.tar.zst"
+    },
+    {
+      "name": "mingw-w64-ucrt-x86_64-openjpeg2",
+      "version": "2.5.4-2",
+      "license": [
+        "spdx:BSD-2-Clause"
+      ],
+      "sha256": "2a4c148052b6f8e47abe5e98b29fd8942e2e3c17722ff00f172b1630897a10b9",
+      "size": 454223,
+      "archive": "mingw-w64-ucrt-x86_64-openjpeg2-2.5.4-2-any.pkg.tar.zst",
+      "homepage": "https://www.openjpeg.org/",
+      "source": "mingw-w64-openjpeg2-2.5.4-2.src.tar.zst"
+    },
+    {
+      "name": "mingw-w64-ucrt-x86_64-openssl",
+      "version": "4.1.1-2",
+      "license": [
+        "spdx:Apache-2.0"
+      ],
+      "sha256": "13573870b96706a91d1670f641aaf9828d471105a272f14ef01eba9c9d66dfaf",
+      "size": 12571752,
+      "archive": "mingw-w64-ucrt-x86_64-openssl-4.1.1-2-any.pkg.tar.zst",
+      "homepage": "https://openssl-library.org",
+      "source": "mingw-w64-openssl-4.1.1-2.src.tar.zst"
+    },
+    {
+      "name": "mingw-w64-ucrt-x86_64-p11-kit",
+      "version": "0.26.6-1",
+      "license": [
+        "spdx:BSD-3-Clause"
+      ],
+      "sha256": "837ec9421987bc663bcac1bdc6bb4d3250e1449bc5cc406cdb769d2a89d6df6f",
+      "size": 668098,
+      "archive": "mingw-w64-ucrt-x86_64-p11-kit-0.26.6-1-any.pkg.tar.zst",
+      "homepage": "https://p11-glue.freedesktop.org/p11-kit.html",
+      "source": "mingw-w64-p11-kit-0.26.6-1.src.tar.zst"
+    },
+    {
+      "name": "mingw-w64-ucrt-x86_64-pcre2",
+      "version": "10.50-2",
+      "license": [
+        "spdx:BSD-3-Clause"
+      ],
+      "sha256": "27d024ddb232d43f899f7f0e858a27606d4948b97b206d9cd1046b0bffc3e9c2",
+      "size": 2503111,
+      "archive": "mingw-w64-ucrt-x86_64-pcre2-10.50-2-any.pkg.tar.zst",
+      "homepage": "https://pcre.org/",
+      "source": "mingw-w64-pcre2-10.50-2.src.tar.zst"
+    },
+    {
+      "name": "mingw-w64-ucrt-x86_64-pixman",
+      "version": "0.46.4-3",
+      "license": [
+        "spdx:MIT"
+      ],
+      "sha256": "4c01b986563d2b5f7ad6fcec2d0ec9915d2f242ddac5eacddc19971964241cc5",
+      "size": 356199,
+      "archive": "mingw-w64-ucrt-x86_64-pixman-0.46.4-3-any.pkg.tar.zst",
+      "homepage": "https://gitlab.freedesktop.org/pixman/pixman",
+      "source": "mingw-w64-pixman-0.46.4-3.src.tar.zst"
+    },
+    {
+      "name": "mingw-w64-ucrt-x86_64-poppler",
+      "version": "26.12.0-1",
+      "license": [
+        "spdx:GPL-2.0-or-later"
+      ],
+      "sha256": "301be57922ccc492cbb94c2a5d1e6d4ec1ae94ff4fa169cbdbd6f3d599eb8885",
+      "size": 2623180,
+      "archive": "mingw-w64-ucrt-x86_64-poppler-26.12.0-1-any.pkg.tar.zst",
+      "homepage": "https://poppler.freedesktop.org/",
+      "source": "mingw-w64-poppler-26.12.0-1.src.tar.zst"
+    },
+    {
+      "name": "mingw-w64-ucrt-x86_64-poppler-data",
+      "version": "0.4.12-1",
+      "license": [
+        "custom",
+        "GPL2"
+      ],
+      "sha256": "fc5f917e80b2de52b335b6ee99c3e047af08b65e84c94cdb1ec22e7f41d93911",
+      "size": 2050007,
+      "archive": "mingw-w64-ucrt-x86_64-poppler-data-0.4.12-1-any.pkg.tar.zst",
+      "homepage": "https://poppler.freedesktop.org/",
+      "source": "mingw-w64-poppler-data-0.4.12-1.src.tar.zst"
+    },
+    {
+      "name": "mingw-w64-ucrt-x86_64-sqlite",
+      "version": "3.55.0-1",
+      "license": [
+        "PublicDomain"
+      ],
+      "sha256": "ac1a654ae3960c515bde4d9c474422847436dd13f09710e521bffb39bae27423",
+      "size": 6696927,
+      "archive": "mingw-w64-ucrt-x86_64-sqlite-3.55.0-1-any.pkg.tar.zst",
+      "homepage": "https://www.sqlite.org/",
+      "source": "mingw-w64-sqlite-3.55.0-1.src.tar.zst"
+    },
+    {
+      "name": "mingw-w64-ucrt-x86_64-tcl",
+      "version": "8.6.18-1",
+      "license": [
+        "custom"
+      ],
+      "sha256": "0c3a50ea5be8c5190e58a1fdc46c09f8113ad1b855745875646b7a78a02215df",
+      "size": 2805892,
+      "archive": "mingw-w64-ucrt-x86_64-tcl-8.6.18-1-any.pkg.tar.zst",
+      "homepage": "https://tcl-lang.org/",
+      "source": "mingw-w64-tcl-8.6.18-1.src.tar.zst"
+    },
+    {
+      "name": "mingw-w64-ucrt-x86_64-tesseract-data-eng",
+      "version": "4.1.0-3",
+      "license": [
+        "spdx:Apache-2.0"
+      ],
+      "sha256": "543111e842aeebe248839902945b3883f9bf79b58787a1696d6ac211c13f7029",
+      "size": 1815579,
+      "archive": "mingw-w64-ucrt-x86_64-tesseract-data-eng-4.1.0-3-any.pkg.tar.zst",
+      "homepage": "https://github.com/tesseract-ocr/tessdata_fast",
+      "source": "mingw-w64-tesseract-data-4.1.0-3.src.tar.zst"
+    },
+    {
+      "name": "mingw-w64-ucrt-x86_64-tesseract-ocr",
+      "version": "5.5.5-2",
+      "license": [
+        "spdx:Apache-2.0"
+      ],
+      "sha256": "7b21a425511d1c6406fe927aa747e98e4272d78932728e3778a9480e116dfd11",
+      "size": 9611657,
+      "archive": "mingw-w64-ucrt-x86_64-tesseract-ocr-5.5.5-2-any.pkg.tar.zst",
+      "homepage": "https://github.com/tesseract-ocr/tesseract",
+      "source": "mingw-w64-tesseract-ocr-5.5.5-2.src.tar.zst"
+    },
+    {
+      "name": "mingw-w64-ucrt-x86_64-tzdata",
+      "version": "2026f-1",
+      "license": [
+        "custom: public domain"
+      ],
+      "sha256": "dd8af2f770b3241d8c299343c12cd4d7e3b94c47195608158d28788a01575323",
+      "size": 225917,
+      "archive": "mingw-w64-ucrt-x86_64-tzdata-2026f-1-any.pkg.tar.zst",
+      "homepage": "https://www.iana.org/time-zones",
+      "source": "mingw-w64-tzdata-2026f-1.src.tar.zst"
+    },
+    {
+      "name": "mingw-w64-ucrt-x86_64-wineditline",
+      "version": "2.208-1",
+      "license": [
+        "spdx:BSD-3-Clause"
+      ],
+      "sha256": "b07b34de1669e16cfd6743691914f5a66ad4013500bbf0e4c7a7644046ae7b1c",
+      "size": 61123,
+      "archive": "mingw-w64-ucrt-x86_64-wineditline-2.208-1-any.pkg.tar.zst",
+      "homepage": "https://mingweditline.sourceforge.io/",
+      "source": "mingw-w64-wineditline-2.208-1.src.tar.zst"
+    },
+    {
+      "name": "mingw-w64-ucrt-x86_64-xz",
+      "version": "5.8.5-1",
+      "license": [
+        "spdx:0BSD AND LGPL-2.1-or-later AND GPL-2.0-or-later"
+      ],
+      "sha256": "7e4c5483916e2e8419c0804a570ddc1cf1e437f4ec88e245d8c4ebad8e30102d",
+      "size": 1136875,
+      "archive": "mingw-w64-ucrt-x86_64-xz-5.8.5-1-any.pkg.tar.zst",
+      "homepage": "https://tukaani.org/xz",
+      "source": "mingw-w64-xz-5.8.5-1.src.tar.zst"
+    },
+    {
+      "name": "mingw-w64-ucrt-x86_64-zlib",
+      "version": "1.4-3",
+      "license": [
+        "spdx:Zlib"
+      ],
+      "sha256": "6fdf77245cf360cb487e5494178092fc6108fdc6271f8c058af84cf679be9356",
+      "size": 924740,
+      "archive": "mingw-w64-ucrt-x86_64-zlib-1.4-3-any.pkg.tar.zst",
+      "homepage": "https://www.zlib.net/",
+      "source": "mingw-w64-zlib-1.4-3.src.tar.zst"
+    },
+    {
+      "name": "mingw-w64-ucrt-x86_64-zstd",
+      "version": "1.6.0-1",
+      "license": [
+        "spdx:BSD-3-Clause OR GPL-2.0-or-later"
+      ],
+      "sha256": "d3595d9ea9f2f8dc40c497c7386a4a666479833d9b46cc3a4ea8b70cf524e0e5",
+      "size": 564732,
+      "archive": "mingw-w64-ucrt-x86_64-zstd-1.6.0-1-any.pkg.tar.zst",
+      "homepage": "https://facebook.github.io/zstd/",
+      "source": "mingw-w64-zstd-1.6.0-1.src.tar.zst"
+    }
+  ]
+}

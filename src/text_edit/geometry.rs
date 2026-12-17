@@ -1,13 +1,13 @@
 //! Geometry for explicitly supported, independently positioned PDF text runs.
 //! PDF coordinates are transformed here, never inferred from preview pixels.
 use super::{
-    direct_open, page_content, resource, scan_text, Encoding, FontCache, Lexer, PageContent,
-    TextTarget, Token, TokenKind, MAX_TEXT,
+    direct_open, direct_text_safe, page_content, push_hex, resource, scan_text, Encoding,
+    FontCache, Lexer, PageContent, TextTarget, Token, TokenKind, MAX_TEXT,
 };
 use crate::edit;
 use anyhow::{bail, ensure, Context, Result};
 use lopdf::{Dictionary, Document, Object, ObjectId};
-use std::{collections::HashMap, path::Path, rc::Rc};
+use std::{collections::HashMap, ops::Range, path::Path, rc::Rc};
 
 mod standard;
 
@@ -180,6 +180,32 @@ impl Metrics<'_> {
         );
         Ok(width)
     }
+
+    fn array_extent(
+        &self,
+        doc: &Document,
+        encoding: &Encoding,
+        items: &[Token<'_>],
+        g: &Graphics,
+    ) -> Result<f64> {
+        let mut cursor = 0.0_f64;
+        let mut right = 0.0_f64;
+        for item in items {
+            if let TokenKind::Text(bytes) = &item.kind {
+                cursor += self.advance(doc, encoding, bytes, g)?;
+                right = right.max(cursor);
+            } else {
+                let [adjustment] = numbers(std::slice::from_ref(item))?;
+                cursor -= adjustment * g.size * g.horizontal / 1000.0;
+                ensure!(
+                    (0.0..=MAX_COORD).contains(&cursor),
+                    "Text kerning exceeds its safe bounds"
+                );
+            }
+        }
+        ensure!(right <= MAX_COORD, "Invalid text run width");
+        Ok(right)
+    }
 }
 
 struct Candidate {
@@ -187,6 +213,8 @@ struct Candidate {
     encoding: Rc<Encoding>,
     graphics: Graphics,
     advance: f64,
+    range: Range<usize>,
+    array: bool,
 }
 
 /// Find click targets for one page without rendering it or changing any file.
@@ -210,13 +238,13 @@ pub fn page_text_runs(input: &Path, page: u32) -> Result<PageRuns> {
 }
 
 /// Enforce the same geometry again on the exact snapshot used to save.
-pub(super) fn validate_replacement(
+pub(super) fn replacement_patch(
     doc: &Document,
     page: ObjectId,
     content: &PageContent,
     target: &TextTarget,
     replacement: &str,
-) -> Result<()> {
+) -> Result<(Range<usize>, Vec<u8>)> {
     let (width, height) = page_size(doc, page)?;
     let candidate = candidates(
         doc,
@@ -242,7 +270,17 @@ pub(super) fn validate_replacement(
         advance <= candidate.advance + 1.0e-7,
         "Replacement is too wide for this text run"
     );
-    Ok(())
+    let mut bytes = if candidate.array {
+        b"[<".to_vec()
+    } else {
+        vec![b'<']
+    };
+    push_hex(&mut bytes, &replacement)?;
+    bytes.push(b'>');
+    if candidate.array {
+        bytes.push(b']');
+    }
+    Ok((candidate.range, bytes))
 }
 
 fn page_size(doc: &Document, page: ObjectId) -> Result<(f64, f64)> {
@@ -444,8 +482,13 @@ fn candidates(
     let segments = scan_text(doc, resources, data, &mut fonts)?;
     let by_start: HashMap<_, _> = segments
         .iter()
-        .filter(|s| s.direct && s.anchored_after)
-        .map(|s| (s.range.start, s))
+        .enumerate()
+        .filter_map(|(i, s)| {
+            s.direct_operand
+                .as_ref()
+                .filter(|_| s.anchored_after && s.independent_start)
+                .map(|operand| (operand.range.start, (i, s, operand)))
+        })
         .collect();
     let mut lexer = Lexer::new(data);
     let mut state = Graphics::default();
@@ -575,16 +618,22 @@ fn candidates(
             }
             b"Tj" | b"TJ" => {
                 let before = result.len();
-                let token = if op == b"Tj" {
-                    args.first()
-                } else {
-                    match args.first().map(|t| &t.kind) {
-                        Some(TokenKind::Array(items)) if items.len() == 1 => items.first(),
-                        _ => None,
-                    }
-                };
-                let segment = token.and_then(|t| by_start.get(&t.range.start).copied());
-                if let (Some(segment), Some(position), Some(ctm)) = (segment, position, state.ctm) {
+                let operand_token = args.first().map(|first| match &first.kind {
+                    TokenKind::Array(items) if items.len() == 1 => &items[0],
+                    _ => first,
+                });
+                let located = operand_token.and_then(|t| by_start.get(&t.range.start).copied());
+                if let (Some((index, segment, operand)), Some(position), Some(ctm)) =
+                    (located, position, state.ctm)
+                {
+                    let parts = &segments[index..index + operand.parts];
+                    let total_chars: usize = parts
+                        .iter()
+                        .map(|s| s.text.chars().take(MAX_TEXT + 1).count())
+                        .sum();
+                    let original = (1..=MAX_TEXT)
+                        .contains(&total_chars)
+                        .then(|| parts.iter().map(|s| s.text.as_str()).collect::<String>());
                     if !state.clipped
                         && state.opaque
                         && state.mode == 0
@@ -592,22 +641,29 @@ fn candidates(
                         && state.horizontal > 0.0
                         && state.char_spacing >= 0.0
                         && state.word_spacing >= 0.0
-                        && !segment.text.trim().is_empty()
-                        && segment.text.chars().take(MAX_TEXT + 1).count() <= MAX_TEXT
-                        && !segment.text.chars().any(char::is_control)
                     {
+                        let original =
+                            original.filter(|s| !s.trim().is_empty() && direct_text_safe(s));
                         if metrics.len() >= MAX_FONTS {
                             metrics.clear();
                         }
                         let geometry = metrics
                             .entry(state.font.clone())
                             .or_insert_with(|| metrics_for(doc, resources, &state.font).ok());
-                        if let Some((matrix, geometry)) = ctm.with(position).zip(geometry.as_ref())
+                        if let (Some((matrix, geometry)), Some(original)) =
+                            (ctm.with(position).zip(geometry.as_ref()), original)
                         {
                             let encoding = Rc::clone(&segment.encoding);
-                            if let Ok(advance) =
+                            let advance = if operand.array {
+                                let Some(TokenKind::Array(items)) = args.first().map(|t| &t.kind)
+                                else {
+                                    bail!("Missing validated PDF text array");
+                                };
+                                geometry.array_extent(doc, &encoding, items, &state)
+                            } else {
                                 geometry.advance(doc, &encoding, &segment.bytes, &state)
-                            {
+                            };
+                            if let Ok(advance) = advance {
                                 let left = matrix.x;
                                 let right = left + matrix.sx * advance;
                                 let top = height
@@ -625,8 +681,8 @@ fn candidates(
                                 {
                                     if let Some((index, range)) =
                                         content.ranges.iter().enumerate().find(|(_, r)| {
-                                            segment.range.start >= r.start
-                                                && segment.range.end <= r.end
+                                            operand.range.start >= r.start
+                                                && operand.range.end <= r.end
                                         })
                                     {
                                         let stream_id = content.ids[index];
@@ -642,9 +698,9 @@ fn candidates(
                                                     target: TextTarget {
                                                         page,
                                                         stream_id,
-                                                        operand_offset: segment.range.start
+                                                        operand_offset: operand.range.start
                                                             - range.start,
-                                                        original: segment.text.clone(),
+                                                        original,
                                                         document_sha256: digest,
                                                     },
                                                     bounds: [left, top, right, bottom],
@@ -652,6 +708,8 @@ fn candidates(
                                                 encoding,
                                                 graphics: state.clone(),
                                                 advance,
+                                                range: operand.range.clone(),
+                                                array: operand.array,
                                             });
                                         }
                                     }
@@ -702,8 +760,9 @@ mod tests {
         let mut doc = Document::with_version("1.7");
         let parent = doc.new_object_id();
         let font = doc.add_object(dictionary! {
-            "Type" => "Font", "Subtype" => "Type1", "BaseFont" => "Helvetica"
+            "Type" => "Font", "Subtype" => "Type1", "BaseFont" => "Helvetica", "Encoding" => "StandardEncoding",
         });
+        let resources = doc.add_object(dictionary! { "Font" => dictionary! { "F" => font } });
         let stream = doc.add_object(Stream::new(dictionary! {}, content.as_bytes().to_vec()));
         let mut page = dictionary! { "Type" => "Page", "Parent" => parent, "Contents" => stream };
         for (key, value) in properties.iter() {
@@ -715,7 +774,7 @@ mod tests {
             dictionary! {
                 "Type" => "Pages", "Kids" => vec![Object::Reference(page)], "Count" => 1,
                 "MediaBox" => vec![0.into(), 0.into(), 400.into(), 600.into()],
-                "Resources" => dictionary! { "Font" => dictionary! { "F" => font } },
+                "Resources" => resources,
             },
         );
         let catalog = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => parent });
@@ -792,7 +851,7 @@ mod tests {
     fn later_paint_or_annotations_do_not_expose_occluded_text() -> Result<()> {
         let label = "BT /F 12 Tf 1 0 0 1 40 100 Tm (Original) Tj ET";
         let hidden = format!(
-            "{label} 1 g 37 86 90 40 re f BT /F 12 Tf 1 0 0 1 40 100 Tm [(New) -2 ( text)] TJ ET"
+            "{label} 1 g 37 86 90 40 re f BT /F 12 Tf 1 0 0 1 40 100 Tm [(New) -250 ( text)] TJ ET"
         );
         let (_dir, input) = fixture(&hidden, dictionary! {})?;
         assert!(page_text_runs(&input, 1)?.runs.is_empty());
@@ -807,6 +866,53 @@ mod tests {
         })];
         let (_dir, input) = fixture(label, dictionary! { "Annots" => annotations })?;
         assert!(page_text_runs(&input, 1).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn grouped_kerning_array_rewrites_only_the_clicked_text_and_keeps_neighbor_position(
+    ) -> Result<()> {
+        let original_content = "BT /F 12 Tf 1 0 0 1 35 500 Tm [(MAR) 15 (INA) -30 ( DRAFT)] TJ 1 0 0 1 260 500 Tm (Keep nearby) Tj ET";
+        let (_dir, input) = fixture(original_content, dictionary! {})?;
+        let source_bytes = std::fs::read(&input)?;
+        let page = page_text_runs(&input, 1)?;
+        assert_eq!(page.runs.len(), 2);
+        let grouped = &page.runs[0];
+        let neighbor = &page.runs[1];
+        assert_eq!(grouped.target.original, "MARINA DRAFT");
+        assert_eq!(
+            original_content.as_bytes()[grouped.target.operand_offset],
+            b'['
+        );
+        assert_eq!(neighbor.target.original, "Keep nearby");
+        let wider = input.with_file_name("wider.pdf");
+        assert!(
+            super::super::replace_text_at(&input, &wider, &grouped.target, "WWWWWWWWWWWW").is_err()
+        );
+        assert!(!wider.exists());
+        let output = input.with_file_name("edited.pdf");
+        super::super::replace_text_at(&input, &output, &grouped.target, "MARINA FINAL")?;
+        assert_eq!(std::fs::read(&input)?, source_bytes);
+        let text = Document::load(&output)?.extract_text(&[1])?;
+        assert!(text.contains("MARINA FINAL"), "{text}");
+        assert!(!text.contains("DRAFT"), "{text}");
+        let after = page_text_runs(&output, 1)?;
+        assert_eq!(after.runs[0].target.original, "MARINA FINAL");
+        assert_eq!(after.runs[1].target.original, "Keep nearby");
+        assert_eq!(after.runs[1].bounds, neighbor.bounds);
+        Ok(())
+    }
+
+    #[test]
+    fn grouped_targets_do_not_cross_large_gaps_or_reposition_dependent_text() -> Result<()> {
+        for contents in [
+            "BT /F 12 Tf 1 0 0 1 35 500 Tm [(LEFT) -700 (RIGHT)] TJ ET",
+            "BT /F 12 Tf 1 0 0 1 35 500 Tm [(LEFT) 0 (RIGHT)] TJ (tail) Tj ET",
+            "BT /F 12 Tf 1 0 0 1 35 500 Tm (start) Tj [(LEFT) 0 (RIGHT)] TJ ET",
+        ] {
+            let (_dir, input) = fixture(contents, dictionary! {})?;
+            assert!(page_text_runs(&input, 1)?.runs.is_empty(), "{contents}");
+        }
         Ok(())
     }
 }

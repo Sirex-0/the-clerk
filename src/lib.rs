@@ -11,6 +11,7 @@ pub mod edit;
 pub mod html;
 pub mod image_tools;
 pub mod images;
+pub mod local_tools;
 pub mod ocr;
 pub mod office;
 pub mod optimize;
@@ -18,6 +19,8 @@ pub mod redact;
 pub mod security;
 pub mod text_edit;
 pub mod thumbnails;
+#[cfg(feature = "desktop")]
+pub mod ui_font;
 
 #[cfg(feature = "windows-setup")]
 pub mod windows_setup;

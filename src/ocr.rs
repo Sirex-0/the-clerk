@@ -1,6 +1,6 @@
-//! Local searchable PDF OCR. OCRmyPDF installs an invisible Tesseract text
-//! layer without replacing visible content in the default mode. Deskewing is
-//! opt-in because it can render and replace the visible scan.
+//! Local searchable PDF OCR. The Windows bundle adds verified invisible text
+//! without replacing the visible scan. Separately installed OCRmyPDF provides
+//! advanced OCR such as deskew, which can alter the visible page image.
 
 use std::collections::HashSet;
 use std::fs::File;
@@ -12,11 +12,16 @@ use std::time::{Duration, Instant};
 use anyhow::{bail, ensure, Context, Result};
 use tempfile::{tempdir, NamedTempFile};
 
+use crate::local_tools;
+
+mod bundled;
+
 const MAX_PDF: u64 = 256 * 1024 * 1024;
 const MAX_OUTPUT: u64 = 512 * 1024 * 1024;
 const MAX_TEXT: u64 = 16 * 1024 * 1024;
 const MAX_PAGES: usize = 200;
 const MAX_PIXELS: f64 = 60_000_000.0;
+const BUNDLED_OCR_TOOLS: [&str; 4] = ["pdfinfo", "pdftotext", "pdftoppm", "tesseract"];
 
 #[derive(Clone, Debug)]
 pub struct OcrOptions {
@@ -49,7 +54,7 @@ pub struct OcrReport {
     pub pages_without_text: Vec<usize>,
 }
 
-/// Write a new searchable PDF using local OCRmyPDF, Tesseract, and Poppler.
+/// Write a new searchable PDF using local OCR and Poppler.
 /// Pages with selectable text are preserved rather than OCRed again.
 pub fn searchable_pdf(input: &Path, output: &Path, options: &OcrOptions) -> Result<OcrReport> {
     let languages = validate_options(options)?;
@@ -58,6 +63,13 @@ pub fn searchable_pdf(input: &Path, output: &Path, options: &OcrOptions) -> Resu
         "Output already exists: {}",
         output.display()
     );
+    // A damaged portable install is not an instruction to use a different
+    // renderer or OCR engine from PATH. Advanced deskew is explicitly external.
+    let verified_bundle = if options.deskew {
+        None
+    } else {
+        bundled_ocr_data()?
+    };
     let work = tempdir()?;
     let work_path = std::path::absolute(work.path())?;
     let source = work_path.join("source.pdf");
@@ -87,52 +99,107 @@ pub fn searchable_pdf(input: &Path, output: &Path, options: &OcrOptions) -> Resu
                 );
             }
         }
-        let installed = installed_languages(&work_path)?;
+        let use_bundle = verified_bundle.is_some();
+        let bundled_data = verified_bundle.or_else(available_bundle_data);
+        let mut tessdata = match &bundled_data {
+            Some(dir) => Some(dir.clone()),
+            None => explicit_tessdata()?,
+        };
+        let mut installed = list_languages(&work_path, tessdata.as_deref())?;
+        if bundled_data.is_some()
+            && languages
+                .iter()
+                .any(|language| !installed.contains(*language))
+        {
+            // An unrelated or stale system environment must not break the
+            // shipped language packs. An explicit, usable alternate data
+            // folder can still supply languages absent from the bundle.
+            if let Some(other) = explicit_tessdata()?
+                .filter(|dir| Some(dir) != bundled_data.as_ref() && dir.is_dir())
+            {
+                let alternative = list_languages(&work_path, Some(&other))?;
+                if languages
+                    .iter()
+                    .all(|language| alternative.contains(*language))
+                {
+                    installed = alternative;
+                    tessdata = Some(other);
+                }
+            }
+        }
         for language in languages {
             ensure!(
                 installed.contains(language),
                 "Tesseract language '{language}' is not installed. Install that language pack or select an installed language"
             );
         }
-        let mut cli = Command::new("ocrmypdf");
-        cli.args([
-            "--skip-text",
-            "--output-type",
-            "pdf",
-            "--optimize",
-            "0",
-            "--jobs",
-            "2",
-            "--tesseract-oem",
-            "1",
-            "--tesseract-timeout",
-            "180",
-            "--tesseract-non-ocr-timeout",
-            "45",
-            "--skip-big",
-            "60",
-            "--max-image-mpixels",
-            "80",
-            "--quiet",
-        ])
-        .args(["--oversample", &options.dpi.to_string()])
-        .args(["--language", &options.languages])
-        .env("OMP_THREAD_LIMIT", "1");
-        if installed.contains("osd") {
-            cli.args(["--rotate-pages", "--rotate-pages-threshold", "12.0"]);
+        if use_bundle {
+            if let Some(dir) = &tessdata {
+                require_ocr_font(dir)?;
+            }
+            bundled::overlay(
+                &source,
+                &destination,
+                &work_path,
+                &input_sizes,
+                &original_text,
+                options,
+                tessdata.as_deref(),
+            )?;
+        } else {
+            let mut cli = local_tools::command("ocrmypdf");
+            cli.args([
+                "--skip-text",
+                "--output-type",
+                "pdf",
+                "--optimize",
+                "0",
+                "--jobs",
+                "2",
+                "--tesseract-oem",
+                "1",
+                "--tesseract-timeout",
+                "180",
+                "--tesseract-non-ocr-timeout",
+                "45",
+                "--skip-big",
+                "60",
+                "--max-image-mpixels",
+                "80",
+                "--quiet",
+            ])
+            .args(["--oversample", &options.dpi.to_string()])
+            .args(["--language", &options.languages])
+            .env("OMP_THREAD_LIMIT", "1");
+            if let Some(tesseract) = local_tools::bundled_tool("tesseract") {
+                if let Some(bin) = tesseract.parent() {
+                    let old = std::env::var_os("PATH").unwrap_or_default();
+                    let path = std::env::join_paths(
+                        std::iter::once(bin.to_path_buf()).chain(std::env::split_paths(&old)),
+                    )
+                    .context("Cannot set the local OCR subprocess path")?;
+                    cli.env("PATH", path);
+                }
+                if let Some(tessdata) = &tessdata {
+                    cli.env("TESSDATA_PREFIX", tessdata);
+                }
+            }
+            if installed.contains("osd") {
+                cli.args(["--rotate-pages", "--rotate-pages-threshold", "12.0"]);
+            }
+            if options.deskew {
+                cli.arg("--deskew");
+            }
+            let time_limit = Duration::from_secs((180 + count as u64 * 120).min(1800));
+            let status = run(
+                cli.arg(&source).arg(&destination),
+                "OCRmyPDF",
+                &work_path,
+                None,
+                time_limit,
+            )?;
+            check_ocr_status(status)?;
         }
-        if options.deskew {
-            cli.arg("--deskew");
-        }
-        let time_limit = Duration::from_secs((180 + count as u64 * 120).min(1800));
-        let status = run(
-            cli.arg(&source).arg(&destination),
-            "OCRmyPDF",
-            &work_path,
-            None,
-            time_limit,
-        )?;
-        check_ocr_status(status)?;
 
         let verified_sizes = page_sizes(&destination, &work_path)?;
         ensure!(
@@ -180,13 +247,90 @@ fn valid_language(language: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
 }
 
+fn explicit_tessdata() -> Result<Option<PathBuf>> {
+    // Respect a caller's explicit language directory, even when launching
+    // the bundled engine. Resolve it before spawning into the private work dir.
+    std::env::var_os("TESSDATA_PREFIX")
+        .filter(|dir| !dir.is_empty())
+        .map(|dir| std::path::absolute(PathBuf::from(dir)).context("Invalid TESSDATA_PREFIX"))
+        .transpose()
+}
+
+fn require_ocr_font(dir: &Path) -> Result<()> {
+    let font = dir.join("pdf.ttf");
+    let meta = std::fs::symlink_metadata(&font)
+        .with_context(|| format!("Missing Tesseract PDF font: {}", font.display()))?;
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        ensure!(
+            meta.file_attributes() & 0x400 == 0,
+            "Tesseract PDF font must not be a reparse point"
+        );
+    }
+    ensure!(
+        meta.file_type().is_file() && (1..=1024 * 1024).contains(&meta.len()),
+        "Invalid Tesseract PDF font: {}",
+        font.display()
+    );
+    Ok(())
+}
+
+fn missing_bundle_parts(
+    tools: [bool; BUNDLED_OCR_TOOLS.len()],
+    data: bool,
+    pdf_font: bool,
+) -> Vec<&'static str> {
+    if !data && !tools.into_iter().any(|found| found) {
+        return Vec::new(); // No app-local bundle: a legacy PATH install is legitimate.
+    }
+    let mut missing: Vec<_> = BUNDLED_OCR_TOOLS
+        .into_iter()
+        .zip(tools)
+        .filter_map(|(name, found)| (!found).then_some(name))
+        .collect();
+    if !data {
+        missing.push("tessdata");
+    } else if !pdf_font {
+        missing.push("tessdata/pdf.ttf");
+    }
+    missing
+}
+
+fn bundled_ocr_data() -> Result<Option<PathBuf>> {
+    let data = local_tools::bundled_tessdata();
+    let tools = BUNDLED_OCR_TOOLS.map(|tool| local_tools::bundled_tool(tool).is_some());
+    let pdf_font = data
+        .as_ref()
+        .is_some_and(|dir| require_ocr_font(dir).is_ok());
+    let missing = missing_bundle_parts(tools, data.is_some(), pdf_font);
+    ensure!(
+        missing.is_empty(),
+        "Bundled OCR tools incomplete (missing or damaged: {}). Reinstall or repair The Clerk.",
+        missing.join(", ")
+    );
+    Ok(data)
+}
+
+fn available_bundle_data() -> Option<PathBuf> {
+    local_tools::bundled_tool("tesseract").and_then(|_| local_tools::bundled_tessdata())
+}
+
+#[cfg(test)]
 fn installed_languages(work: &Path) -> Result<HashSet<String>> {
-    let (output, status) = capture(
-        Command::new("tesseract").arg("--list-langs"),
-        "Tesseract",
-        work,
-        128 * 1024,
-    )?;
+    let data = match available_bundle_data() {
+        Some(dir) => Some(dir),
+        None => explicit_tessdata()?,
+    };
+    list_languages(work, data.as_deref())
+}
+
+fn list_languages(work: &Path, data: Option<&Path>) -> Result<HashSet<String>> {
+    let mut cli = local_tools::command("tesseract");
+    if let Some(dir) = data {
+        cli.arg("--tessdata-dir").arg(dir);
+    }
+    let (output, status) = capture(cli.arg("--list-langs"), "Tesseract", work, 128 * 1024)?;
     ensure!(
         status.success(),
         "Tesseract could not list its installed language packs"
@@ -223,7 +367,7 @@ fn stage_source(input: &Path, staged: &Path) -> Result<()> {
 
 fn page_sizes(pdf: &Path, work: &Path) -> Result<Vec<(f64, f64)>> {
     let (info, status) = capture(
-        Command::new("pdfinfo")
+        local_tools::command("pdfinfo")
             .args(["-f", "1", "-l", &MAX_PAGES.to_string(), "-box"])
             .arg(pdf),
         "Poppler (pdfinfo)",
@@ -285,7 +429,7 @@ fn same_size((w, h): (f64, f64), (x, y): (f64, f64)) -> bool {
 
 fn read_pdf_text(pdf: &Path, work: &Path, count: usize) -> Result<Vec<String>> {
     let (contents, status) = capture(
-        Command::new("pdftotext")
+        local_tools::command("pdftotext")
             .args(["-layout", "-enc", "UTF-8", "-eol", "unix"])
             .arg(pdf)
             .arg("-"),
@@ -362,7 +506,7 @@ fn publish(source: &Path, output: &Path) -> Result<()> {
         .unwrap_or(Path::new("."));
     let mut staged = NamedTempFile::new_in(parent)
         .context("Cannot create a temporary file in the output folder")?;
-    let input = File::open(source).context("OCRmyPDF did not write its output")?;
+    let input = File::open(source).context("OCR did not write its output")?;
     ensure!(
         io::copy(&mut input.take(MAX_OUTPUT + 1), &mut staged)? <= MAX_OUTPUT,
         "The searchable PDF would exceed 512 MiB"
@@ -425,6 +569,11 @@ fn run(
         use std::os::unix::process::CommandExt;
         command.process_group(0);
     }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
     let mut child = command
         .spawn()
         .with_context(|| format!("Cannot start {tool}. Install it and add it to PATH"))?;
@@ -475,6 +624,24 @@ mod tests {
     use lopdf::{dictionary, Document, Stream};
 
     #[test]
+    fn distinguishes_partial_app_bundle_from_legacy_path_install() {
+        assert!(missing_bundle_parts([false; 4], false, false).is_empty());
+        assert!(missing_bundle_parts([true; 4], true, true).is_empty());
+        assert_eq!(
+            missing_bundle_parts([true, true, false, true], true, true),
+            ["pdftoppm"]
+        );
+        assert_eq!(
+            missing_bundle_parts([true; 4], true, false),
+            ["tessdata/pdf.ttf"]
+        );
+        assert_eq!(
+            missing_bundle_parts([true, false, true, false], false, false),
+            ["pdftotext", "tesseract", "tessdata"]
+        );
+    }
+
+    #[test]
     fn validates_local_language_identifiers_and_oversampling_limits() -> Result<()> {
         assert_eq!(validate_options(&OcrOptions::default())?, ["eng"]);
         for languages in ["--version", "../eng", "eng+eng", "eng+", "osd", "eng\nhin"] {
@@ -515,7 +682,7 @@ mod tests {
         Ok(())
     }
 
-    fn demo_pdf() -> Document {
+    pub(super) fn demo_pdf() -> Document {
         let mut doc = Document::with_version("1.5");
         let parent = doc.new_object_id();
         let font = doc.add_object(dictionary! {
@@ -582,7 +749,7 @@ mod tests {
         assert!(read_pdf_text(&output, dir.path(), 1)?[0]
             .contains("The Clerk reads local scanned documents reliably."));
         let rendered = |path: &Path| -> Result<Vec<u8>> {
-            let pixels = Command::new("pdftoppm")
+            let pixels = local_tools::command("pdftoppm")
                 .args(["-r", "72", "-singlefile"])
                 .arg(path)
                 .output()?;

@@ -51,6 +51,7 @@ pub(super) struct State {
     staged: Option<Staged>,
     pub(super) warning: Option<String>,
     pub(super) transition_notice: Option<&'static str>,
+    pub(super) reveal_areas: bool,
 }
 
 impl State {
@@ -66,6 +67,7 @@ impl State {
         self.transition_notice = None;
         self.close_field();
         self.catalog = None;
+        self.reveal_areas = false;
         if self.staged.take().is_some() {
             self.transition_notice = Some("An unsaved edit from the previous PDF was discarded.");
         }
@@ -95,6 +97,12 @@ impl State {
         self.catalog
             .as_ref()
             .is_some_and(|page| page.hits.is_empty())
+    }
+
+    pub(super) fn has_targets(&self) -> bool {
+        self.catalog
+            .as_ref()
+            .is_some_and(|page| !page.hits.is_empty())
     }
 
     pub(super) fn update(&mut self, key: Option<ViewKey>, ctx: &egui::Context) {
@@ -189,9 +197,15 @@ impl State {
                         text: staged.replacement.clone(),
                         staged: true,
                     };
-                    inline_canvas::show(ui, page, std::slice::from_ref(&hit), &mut self.draft)
+                    inline_canvas::show(
+                        ui,
+                        page,
+                        std::slice::from_ref(&hit),
+                        &mut self.draft,
+                        self.reveal_areas,
+                    )
                 } else {
-                    inline_canvas::show(ui, page, &catalog.hits, &mut self.draft)
+                    inline_canvas::show(ui, page, &catalog.hits, &mut self.draft, self.reveal_areas)
                 }
             })
             .inner;

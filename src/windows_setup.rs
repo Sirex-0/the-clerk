@@ -44,6 +44,9 @@ pub fn verify_bundle() -> Result<()> {
 pub use platform::{default_install_dir, install, verify_bundle};
 
 #[cfg(any(windows, test))]
+mod portable_tools;
+
+#[cfg(any(windows, test))]
 mod bundle {
     use std::fs::{self, File, Metadata, OpenOptions};
     use std::io::{self, ErrorKind, Read, Seek, Write};
@@ -51,6 +54,8 @@ mod bundle {
 
     use anyhow::{ensure, Context, Result};
     use sha2::{Digest, Sha256};
+
+    use super::portable_tools;
 
     pub(super) const GUI: &str = "the-clerk-gui.exe";
     pub(super) const CLI: &str = "the-clerk.exe";
@@ -65,6 +70,7 @@ mod bundle {
         pub gui: Hash,
         pub cli: Hash,
         pub notices: Option<Hash>,
+        pub tools: Option<Hash>,
         pub machine: u16,
     }
 
@@ -97,6 +103,10 @@ mod bundle {
         sha.update(expected.machine.to_le_bytes());
         if let Some(notices) = expected.notices {
             sha.update(notices);
+        }
+        if let Some(tools) = expected.tools {
+            sha.update(b"\0Local tools\0");
+            sha.update(tools);
         }
         format!("app-{}", format_hash(&sha.finalize()[..16]))
     }
@@ -182,7 +192,7 @@ mod bundle {
         transfer_and_hash(reader, &mut io::sink(), limit)
     }
 
-    fn transfer_and_hash(
+    pub(super) fn transfer_and_hash(
         reader: &mut impl Read,
         writer: &mut impl Write,
         limit: u64,
@@ -302,11 +312,27 @@ mod bundle {
                 "Third-party notices do not match this installer"
             );
         }
+        if let Some(expected) = expected.tools {
+            let mut tools = open_regular(&payload.join(portable_tools::ARCHIVE))?;
+            ensure!(
+                hash_reader(&mut tools, portable_tools::MAX_PACKED)? == expected,
+                "Local tools archive does not match this installer"
+            );
+            tools.rewind()?;
+            portable_tools::process(
+                tools,
+                portable_tools::Destination::VerifyInstall(&payload.join("tools")),
+            )?;
+        }
         Ok(())
     }
 
     #[cfg(any(test, not(feature = "windows-setup-embedded")))]
     fn prepare_companions(payload: &Path, stage: Option<&Path>, expected: Expected) -> Result<()> {
+        ensure!(
+            expected.tools.is_none(),
+            "Bundled tools require the standalone installation package"
+        );
         let Some(stage) = stage else {
             return verify_payload(payload, expected);
         };
@@ -340,7 +366,7 @@ mod bundle {
         Ok(())
     }
 
-    /// Process only the three known archive members, never archive paths.
+    /// Process the exact known archive members and the optional pinned tool pack.
     #[cfg(any(test, feature = "windows-setup-embedded"))]
     pub(super) fn prepare_embedded(
         bytes: &[u8],
@@ -358,7 +384,7 @@ mod bundle {
         let mut zip = zip::ZipArchive::new(io::Cursor::new(bytes))
             .context("The embedded installation package is corrupt")?;
         ensure!(
-            zip.len() == 3,
+            zip.len() == 3 + usize::from(expected.tools.is_some()),
             "Unexpected files in the embedded installation package"
         );
         let mut seen = 0;
@@ -370,6 +396,13 @@ mod bundle {
                 name if name == GUI.as_bytes() => (1, GUI, expected.gui, Some(2), MAX_EXE),
                 name if name == CLI.as_bytes() => (2, CLI, expected.cli, Some(3), MAX_EXE),
                 name if name == NOTICES.as_bytes() => (4, NOTICES, notices, None, MAX_NOTICES),
+                name if name == portable_tools::ARCHIVE.as_bytes() => (
+                    8,
+                    portable_tools::ARCHIVE,
+                    expected.tools.context("Unexpected tool archive")?,
+                    None,
+                    portable_tools::MAX_PACKED,
+                ),
                 _ => anyhow::bail!("An unexpected file name is present in the embedded package"),
             };
             ensure!(seen & id == 0, "Duplicate file in embedded package: {name}");
@@ -386,6 +419,32 @@ mod bundle {
                 "Invalid embedded package entry: {name}"
             );
             let size = file.size();
+            if id == 8 {
+                let mut data = Vec::new();
+                file.by_ref().take(size + 1).read_to_end(&mut data)?;
+                ensure!(
+                    data.len() as u64 == size && Sha256::digest(&data).as_slice() == pin,
+                    "Embedded local tools archive is corrupt"
+                );
+                if let Some(stage) = stage {
+                    let mut out = OpenOptions::new()
+                        .write(true)
+                        .create_new(true)
+                        .open(stage.join(name))?;
+                    out.write_all(&data)?;
+                    out.sync_all()?;
+                    portable_tools::process(
+                        io::Cursor::new(data),
+                        portable_tools::Destination::Install(&stage.join("tools")),
+                    )?;
+                } else {
+                    portable_tools::process(
+                        io::Cursor::new(data),
+                        portable_tools::Destination::VerifyOnly,
+                    )?;
+                }
+                continue;
+            }
             let prefix = match subsystem {
                 Some(subsystem) => pe_prefix(&mut file, size, expected.machine, subsystem)
                     .with_context(|| format!("Invalid embedded executable: {name}"))?,
@@ -414,7 +473,7 @@ mod bundle {
             ensure!(actual == pin, "Embedded installer file is corrupt: {name}");
         }
         ensure!(
-            seen == 7,
+            seen == if expected.tools.is_some() { 15 } else { 7 },
             "The embedded installer is missing required files"
         );
         Ok(())
@@ -503,6 +562,7 @@ mod bundle {
                 gui: Sha256::digest(gui).into(),
                 cli: Sha256::digest(cli).into(),
                 notices: None,
+                tools: None,
                 machine: 0x8664,
             })
         }
@@ -536,6 +596,7 @@ mod bundle {
                 gui: Sha256::digest(&gui).into(),
                 cli: Sha256::digest(&cli).into(),
                 notices: Some(Sha256::digest(&notices).into()),
+                tools: None,
                 machine: 0x8664,
             };
             let zip = compressed_zip(&[(GUI, &gui), (CLI, &cli), (NOTICES, &notices)])?;
@@ -555,6 +616,67 @@ mod bundle {
         }
 
         #[test]
+        fn optional_pinned_tool_pack_installs_with_app_and_rejects_modified_tools() -> Result<()> {
+            let dir = tempfile::tempdir()?;
+            let gui = pe(0x8664, 2, 21);
+            let cli = pe(0x8664, 3, 23);
+            let notices = compressed_zip(&[("Read me.txt", b"Third-party notices")])?;
+            let tools = compressed_zip(&[
+                ("bin/pdfinfo.exe", b"fixture pdfinfo"),
+                ("bin/pdftoppm.exe", b"fixture pdftoppm"),
+                ("bin/pdftotext.exe", b"fixture pdftotext"),
+                ("bin/tesseract.exe", b"fixture tesseract"),
+                ("tessdata/eng.traineddata", b"fixture traineddata"),
+                ("tessdata/pdf.ttf", b"fixture font"),
+                ("licenses/source-notices.txt", b"fixture license"),
+            ])?;
+            let expected = Expected {
+                gui: Sha256::digest(&gui).into(),
+                cli: Sha256::digest(&cli).into(),
+                notices: Some(Sha256::digest(&notices).into()),
+                tools: Some(Sha256::digest(&tools).into()),
+                machine: 0x8664,
+            };
+            let zip = compressed_zip(&[
+                (GUI, &gui),
+                (CLI, &cli),
+                (NOTICES, &notices),
+                (portable_tools::ARCHIVE, &tools),
+            ])?;
+            prepare_embedded(&zip, None, expected)?;
+            assert_eq!(fs::read_dir(dir.path())?.count(), 0);
+            let root = dir.path().join("The Clerk");
+            let install = || {
+                install_with(
+                    &root,
+                    expected,
+                    |stage| prepare_embedded(&zip, stage, expected),
+                    no_replace,
+                )
+            };
+            let release = install()?;
+            assert_eq!(
+                fs::read(release.join("tools/bin/pdfinfo.exe"))?,
+                b"fixture pdfinfo"
+            );
+            assert_eq!(install()?, release);
+            assert_ne!(
+                release_name(expected),
+                release_name(Expected {
+                    tools: None,
+                    ..expected
+                })
+            );
+            fs::write(release.join("tools/bin/pdfinfo.exe"), b"fixture tamper!")?;
+            assert!(install().is_err());
+            assert_eq!(
+                fs::read(release.join("tools/bin/pdfinfo.exe"))?,
+                b"fixture tamper!"
+            );
+            Ok(())
+        }
+
+        #[test]
         fn embedded_bundle_rejects_tampering_and_unsafe_names_without_installing() -> Result<()> {
             let dir = tempfile::tempdir()?;
             let gui = pe(0x8664, 2, 21);
@@ -565,6 +687,7 @@ mod bundle {
                 gui: Sha256::digest(&gui).into(),
                 cli: Sha256::digest(&cli).into(),
                 notices: Some(Sha256::digest(&notices).into()),
+                tools: None,
                 machine: 0x8664,
             };
             let root = dir.path().join("The Clerk");
@@ -800,6 +923,9 @@ mod platform {
             gui: bundle::parse_hash(gui)?,
             cli: bundle::parse_hash(cli)?,
             notices: option_env!("CLERK_SETUP_NOTICES_SHA256")
+                .map(bundle::parse_hash)
+                .transpose()?,
+            tools: option_env!("CLERK_SETUP_TOOLS_SHA256")
                 .map(bundle::parse_hash)
                 .transpose()?,
             machine,

@@ -169,7 +169,7 @@ fn poppler(
 fn confirm_geometry(snapshot: &Path, pages: &[Page], until: Instant) -> Result<()> {
     let dir = snapshot.parent().context("Missing temporary directory")?;
     let mut info = poppler(
-        Command::new("pdfinfo")
+        crate::local_tools::command("pdfinfo")
             .args(["-box", "-enc", "UTF-8", "-f", "1", "-l"])
             .arg(MAX_PAGES.to_string())
             .arg(snapshot),
@@ -244,7 +244,7 @@ fn rasterize(
     // Poppler clips in render pixels. One extra pixel leaves room to detect
     // a dimension disagreement without allowing an unexpectedly large image.
     let mut file = poppler(
-        Command::new("pdftoppm")
+        crate::local_tools::command("pdftoppm")
             .args(["-singlefile", "-cropbox", "-f"])
             .arg(page.to_string())
             .arg("-l")

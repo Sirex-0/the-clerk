@@ -135,6 +135,7 @@ mod launcher {
     }
 
     fn configure(ctx: &egui::Context) {
+        the_clerk::ui_font::configure_inter(ctx);
         ctx.set_theme(egui::Theme::Light);
         let mut colors = egui::Visuals::light();
         colors.override_text_color = Some(INK);
@@ -242,7 +243,11 @@ mod launcher {
                     let subtitle = if self.completed.is_some() {
                         "Installed for this Windows account."
                     } else {
-                        "PDF and image tools, kept on your computer."
+                        if option_env!("CLERK_SETUP_TOOLS_SHA256").is_some() {
+                            "PDF and image tools with offline OCR included."
+                        } else {
+                            "PDF and image tools, kept on your computer."
+                        }
                     };
                     ui.label(RichText::new(subtitle).color(MUTED));
                 });

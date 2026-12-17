@@ -83,7 +83,7 @@ pub fn render_pages(input: &Path, edge: u32, pages: &[u32]) -> Result<Vec<Thumbn
         let batch = &work[i..end];
         let cap = batch.len() as u64 * (u64::from(limit).pow(2) * 3 + 3 * MAX_HEADER_LINE);
         let mut file = BufReader::new(poppler(
-            Command::new("pdftoppm")
+            crate::local_tools::command("pdftoppm")
                 .args(["-cropbox", "-scale-to"])
                 .arg(edge.to_string())
                 // Even unexpected geometry cannot generate an unbounded
@@ -152,7 +152,7 @@ fn work_list(count: u32, pages: &[u32]) -> Result<Vec<(u32, usize)>> {
 
 fn count(path: &Path, until: Instant) -> Result<u32> {
     let mut file = poppler(
-        Command::new("pdfinfo")
+        crate::local_tools::command("pdfinfo")
             .args(["-f", "1", "-l", "1"])
             .arg(path),
         MAX_INFO_BYTES,

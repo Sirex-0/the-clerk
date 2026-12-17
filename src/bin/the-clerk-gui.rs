@@ -21,6 +21,7 @@ mod gui_batch;
 mod gui_edit_workspace;
 mod gui_home;
 mod gui_organizer;
+mod gui_prereqs;
 mod gui_recent;
 
 const INK: Color32 = Color32::from_rgb(24, 34, 48);
@@ -710,6 +711,7 @@ struct Clerk {
     organizer: gui_organizer::Organizer,
     batch: gui_batch::BatchPanel,
     recents: gui_recent::RecentFiles,
+    prerequisites: gui_prereqs::Panel,
     batch_close: bool,
     drop_notice: Option<String>,
 }
@@ -1925,7 +1927,11 @@ impl Clerk {
                         .id_salt("error")
                         .max_height(80.0)
                         .show(ui, |ui| {
-                            ui.colored_label(ERROR, format!("Could not continue: {error:#}"));
+                            let details = format!("{error:#}");
+                            ui.colored_label(ERROR, format!("Could not continue: {details}"));
+                            if let Some(help) = gui_prereqs::failure_help(&details) {
+                                ui.label(RichText::new(help).small().color(MUTED));
+                            }
                         });
                 });
             ui.add_space(4.0);
@@ -2318,6 +2324,7 @@ impl eframe::App for Clerk {
 }
 
 fn configure(ctx: &egui::Context) {
+    the_clerk::ui_font::configure_inter(ctx);
     ctx.set_theme(egui::Theme::Light);
     let mut visuals = egui::Visuals::light();
     visuals.override_text_color = Some(INK);

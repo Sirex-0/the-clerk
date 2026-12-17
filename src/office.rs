@@ -151,7 +151,7 @@ fn extract(input: &Path) -> Result<String> {
     let dir = tempdir()?;
     let path = dir.path().join("text.txt");
     run_converter(
-        Command::new("pdftotext")
+        crate::local_tools::command("pdftotext")
             .args(["-layout", "-enc", "UTF-8", "-eol", "unix"])
             .arg(std::path::absolute(input)?)
             .arg(&path),

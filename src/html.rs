@@ -12,7 +12,7 @@ use std::{
     fs::File,
     io::{Read, Write},
     path::Path,
-    process::{Command, Stdio},
+    process::Stdio,
 };
 use tempfile::NamedTempFile;
 
@@ -27,7 +27,7 @@ pub fn pdf_to_html(input: &Path, output: &Path) -> Result<()> {
     let mut file = destination(output)?;
     // An absolute path also prevents input names starting with '-' being
     // interpreted as switches. Read in a bounded pipe rather than Command::output.
-    let mut child = Command::new("pdftotext")
+    let mut child = crate::local_tools::command("pdftotext")
         .args(["-layout", "-enc", "UTF-8", "-eol", "unix"])
         .arg(std::path::absolute(input)?)
         .arg("-")
@@ -597,7 +597,7 @@ mod tests {
 
     #[test]
     fn poppler_can_extract_native_output() {
-        if Command::new("pdftotext").arg("-v").output().is_err() {
+        if crate::local_tools::command("pdftotext").arg("-v").output().is_err() {
             return; // Optional integration check on machines with Poppler.
         }
         let tmp = tempfile::tempdir().unwrap();

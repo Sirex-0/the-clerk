@@ -1,6 +1,6 @@
 # Build and verify The Clerk's self-contained Windows x64 setup with Rust/MSVC.
 [CmdletBinding()]
-param([string]$Output = 'dist')
+param([string]$Output = 'dist', [string]$ToolsArchive = '')
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 
@@ -121,6 +121,10 @@ function Write-Notices($Metadata, [string]$Stage, [string]$Destination, [string]
             Copy-Notice $file.FullName $crate $dest
         }
     }
+    $interDest = Join-Path (Join-Path $Stage 'Licenses') 'Inter-4.1'
+    [IO.Directory]::CreateDirectory($interDest) | Out-Null
+    [IO.File]::Copy((Join-Path $PSScriptRoot '../assets/fonts/Inter-OFL.txt'), (Join-Path $interDest 'OFL.txt'), $false)
+    $index.Add('Inter 4.1 | OFL-1.1 | https://github.com/rsms/inter/releases/tag/v4.1')
     [IO.File]::WriteAllLines((Join-Path $Stage 'Third-party components.txt'), $index.ToArray())
     [IO.Compression.ZipFile]::CreateFromDirectory($Stage, $Destination, [IO.Compression.CompressionLevel]::Optimal, $false)
 }
@@ -148,8 +152,11 @@ $root = Split-Path $PSScriptRoot -Parent
 $stage = $null
 $savedEnv = @{}
 foreach ($name in @('RUSTFLAGS','CARGO_ENCODED_RUSTFLAGS','CLERK_SETUP_EMBEDDED_ZIP',
-    'CLERK_SETUP_CLI_SHA256','CLERK_SETUP_GUI_SHA256','CLERK_SETUP_NOTICES_SHA256')) {
+    'CLERK_SETUP_CLI_SHA256','CLERK_SETUP_GUI_SHA256','CLERK_SETUP_NOTICES_SHA256','CLERK_SETUP_TOOLS_SHA256')) {
     $savedEnv[$name] = [Environment]::GetEnvironmentVariable($name, 'Process')
+}
+if ($ToolsArchive) {
+    $ToolsArchive = (Get-Item -LiteralPath $ToolsArchive).FullName
 }
 Push-Location $root
 try {
@@ -186,7 +193,20 @@ try {
     $notices = Join-Path $stage 'Third-party notices.zip'
     Write-Notices $metadata $noticesStage $notices (Join-Path $PSScriptRoot 'licenses/egui-0.31.1')
     $payload = Join-Path $stage 'embedded-payload.zip'
-    Write-Payload $payload @($cli, $gui, $notices)
+    $payloadFiles = @($cli, $gui, $notices)
+    [Environment]::SetEnvironmentVariable('CLERK_SETUP_TOOLS_SHA256', $null, 'Process')
+    if ($ToolsArchive) {
+        # Only accept an audited tool bundle. Setup independently checks its
+        # layout and digest before it extracts executables.
+        $localTools = Join-Path $stage 'Local tools.zip'
+        [IO.File]::Copy($ToolsArchive, $localTools, $false)
+        if ((Get-Item -LiteralPath $localTools).Length -gt 192MB) {
+            throw 'Local tools ZIP exceeds the supported size.'
+        }
+        $env:CLERK_SETUP_TOOLS_SHA256 = Get-Sha256 $localTools
+        $payloadFiles += $localTools
+    }
+    Write-Payload $payload $payloadFiles
     $env:CLERK_SETUP_EMBEDDED_ZIP = [IO.Path]::GetFullPath($payload)
     $env:CLERK_SETUP_CLI_SHA256 = Get-Sha256 $cli
     $env:CLERK_SETUP_GUI_SHA256 = Get-Sha256 $gui

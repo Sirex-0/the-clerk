@@ -18,13 +18,17 @@ The installer and app are unsigned, so Windows may show a warning. Only use a bu
 
 [Preview the setup screen](packaging/setup-preview.png).
 
-## Optional tools
+## Local OCR and optional tools
 
-The installer does not download or bundle any of these. Add them only for the features you need:
+The **Offline OCR** Windows setup includes Poppler and Tesseract with English and orientation data. Basic English OCR runs on the device without changing Windows PATH. It preserves the original PDF and creates a separate searchable copy; pages that already have searchable text are left alone. For example, it does not recognize a scanned picture inside a page whose caption is already searchable. Advanced deskew or additional languages may require separately installed tools or language data. See [local-tools packaging and matching source](packaging/LOCAL-TOOLS.md).
+
+App-only setup packages do not include the tools below. Use the release notes to see what your installer contains, and add separately installed tools only for the features you need:
 
 - **Poppler:** Put `pdfinfo`, `pdftoppm`, and `pdftotext` on PATH for page organizer thumbnails, editor preview fallback, PDF rendering, comparison, redaction, and text extraction.
 - **LibreOffice:** Put its program directory (which contains `soffice`) on PATH for DOCX/PPTX-to-PDF. XLSX-to-PDF uses an in-app, simplified spreadsheet layout and does not need LibreOffice.
-- **OCRmyPDF and Tesseract:** Install both, the language packs you need, and any dependencies required by your OCRmyPDF installation. Keep the commands on PATH for searchable OCR output.
+- **OCR:** Tesseract needs language data for the codes you select. If your package doesn't include portable OCR tools, scanned pages also need a local OCRmyPDF installation and its dependencies. Advanced deskew can still require OCRmyPDF and its dependencies even when basic OCR tools are installed.
+
+If a feature reports that `pdfinfo`, `pdftoppm` or `pdftotext` could not start, use **Check local tools** in that feature. It checks the utilities without opening your document. Repair the tools from your setup package or add the folder containing those Poppler executables to PATH, then restart The Clerk. A version check is not a guarantee that any particular PDF can be processed.
 
 ## Run from source
 
@@ -36,7 +40,7 @@ cargo run -- --help
 cargo test
 ```
 
-To package the installer natively on Windows x64, install Rust and MSVC Build Tools, then run `./packaging/build-windows.ps1` in PowerShell.
+To package the installer natively on Windows x64, install Rust and MSVC Build Tools, then run `./packaging/build-windows.ps1` in PowerShell. To include the verified runtime, supply `-ToolsArchive "Local tools.zip"`.
 
 ## Desktop workspace
 
@@ -44,7 +48,7 @@ At the top of **Home**, **Quick tools** offers shortcuts to common tasks. Choose
 
 **Recent files** sits below Quick tools. Select a document card to reopen it, or **Manage history** to view, forget, or clear up to 12 paths stored on this device. Home shows up to six cards, with filenames and their immediate folders. First-page thumbnails come only from pages already opened in the editor during the current session. Other cards use a file-type cover. The history does not store document contents.
 
-An open PDF has **Edit**, **Organize**, **Convert**, **View**, **Protect**, and **Tools** tabs. **Tools** contains Optimize, OCR, Compare, Merge, and Batch. Compare treats the open PDF as **Before** and asks for the **After** PDF; opening Batch adds the current file to the queue without running it. **Search tools** (Ctrl+K on Windows) finds commands by name or common terms and opens their controls without applying them.
+An open PDF has **Edit**, **Organize**, **Convert**, **View**, **Protect**, and **Tools** on the left. The document stays in the middle and page thumbnails appear on the right when there is room. **Organize** gives the page grid the main workspace. Zoom with **+ / −**, the percentage control, **Fit Page**, **Fit Width**, or Ctrl+mouse wheel (Command+mouse wheel on Mac). **Tools** contains Optimize, OCR, Compare, Merge, and Batch. Compare treats the open PDF as **Before** and asks for the **After** PDF; opening Batch adds the current file to the queue without running it. **Search tools** (Ctrl+K on Windows) finds commands by name or common terms and opens their controls without applying them.
 
 ### Edit a PDF and save a copy
 
@@ -52,13 +56,13 @@ An open PDF has **Edit**, **Organize**, **Convert**, **View**, **Protect**, and 
 2. Select **Save edited copy** and use a new filename. The Clerk changes the selected text in the PDF itself, not a box drawn over it. It checks the source again before saving, and never overwrites the original or an existing output. Switch to **Saved copy** in the preview to review the exported page.
 3. To change matching text by string instead, use **Edit → Find & Replace**. For page order, use **Organize → Organize pages** and drag the thumbnails or use the move controls. Undo and Redo apply to the pending page order.
 
-Direct editing stages one text run per save. It works with supported searchable text and font mappings that let the replacement fit without moving surrounding content. It does not reflow paragraphs or edit scanned, outlined, or otherwise unsupported text. If the page cannot offer a safe click target, the app explains why and leaves the PDF unchanged.
+Direct editing stages one text run per save. It includes supported PDF lines split into several normally kerned fragments. It works with searchable text and font mappings that let the replacement fit without moving surrounding content. It does not reflow paragraphs or edit scanned, outlined, or otherwise unsupported text. If the page cannot offer a safe click target, the app explains why and leaves the PDF unchanged.
 
 On Windows, the editor tries the built-in PDF renderer for supported, unencrypted PDFs up to 128 MiB and falls back to Poppler if needed. Direct editing needs a page preview. Find & Replace can still work without one.
 
 In a batch, **Cancel** stops new work and discards the active result if it has not been published. Completed files stay in place.
 
-The desktop app uses a clean, light workspace and keeps the supplied Clerk mark. [Impeccable’s product UI guidance](https://github.com/pbakaus/impeccable) informed the design; it is not a runtime dependency.
+The desktop app uses a light workspace, Inter for its interface, and the supplied Clerk mark. PDFs keep their own fonts. [Impeccable’s product UI guidance](https://github.com/pbakaus/impeccable) informed the design; it is not a runtime dependency.
 
 ## Tools
 
@@ -84,7 +88,7 @@ The desktop app uses a clean, light workspace and keeps the supplied Clerk mark.
 | Convert images | Still JPEG, PNG, WebP or BMP; JPEG output uses a white background for transparency |
 | Compress images | Hard decimal KB maximum (1 KB = 1,000 bytes); optionally reduce resolution |
 | Remove image background | Edge-connected removal for near-solid JPEG/PNG backdrops, exported as transparent PNG |
-| OCR | Add searchable text locally with OCRmyPDF and Tesseract; skip pages already containing text |
+| OCR | Add searchable text locally with Tesseract and skip pages already containing text; advanced deskew uses OCRmyPDF |
 | Image size presets | Photo under 50 KB: JPEG; image under 20 KB: lossless WebP with transparency |
 | Batch | Optimize PDFs or run either size preset on multiple files, with progress and Cancel |
 

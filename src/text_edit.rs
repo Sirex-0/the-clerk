@@ -26,13 +26,13 @@ const MAX_TEXT: usize = 256;
 const MAX_OBJECT_NUMBER: u32 = 8_388_607;
 const MAX_DIRECT_PDF: u64 = 128 * 1024 * 1024;
 
-/// The direct-edit catalog's address of one whole PDF text operand.
+/// The direct-edit catalog's address of one whole PDF text-show operand.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TextTarget {
     /// One-based page number in the original file.
     pub page: u32,
     pub stream_id: ObjectId,
-    /// Offset of the opening string delimiter in the *decoded* stream.
+    /// Offset of the opening string or array delimiter in the *decoded* stream.
     pub operand_offset: usize,
     pub original: String,
     /// SHA-256 of the exact PDF snapshot used to calculate this target.
@@ -88,38 +88,17 @@ pub fn replace_text_at(
         streams.next().is_none(),
         "The selected content stream occurs more than once on this page"
     );
-    let offset = scope
+    scope
         .start
         .checked_add(target.operand_offset)
         .filter(|offset| scope.contains(offset))
         .context("Cannot locate the selected PDF text")?;
-    let resources = edit::inherited(&doc, page, b"Resources")?
-        .map(|v| doc.dereference(v).and_then(|(_, v)| v.as_dict()))
-        .transpose()?;
-    let mut fonts = FontCache::new();
-    let segment = scan_text(&doc, resources, &content.data, &mut fonts)?
-        .into_iter()
-        .find(|segment| segment.range.start == offset)
-        .context("Cannot locate the selected PDF text")?;
+    let (range, bytes) = geometry::replacement_patch(&doc, page, &content, target, replacement)?;
     ensure!(
-        segment.range.end <= scope.end && segment.text == target.original,
-        "The selected PDF text no longer matches its original location"
-    );
-    ensure!(
-        segment.direct && segment.anchored_after,
-        "This PDF text cannot be edited separately without moving nearby text"
-    );
-
-    let encoded = segment.encoding.encode(replacement)?;
-    geometry::validate_replacement(&doc, page, &content, target, replacement)?;
-    let mut bytes = vec![b'<'];
-    push_hex(&mut bytes, &encoded)?;
-    bytes.push(b'>');
-    ensure!(
-        content.data.len() - segment.range.len() + bytes.len() <= MAX_PAGE_CONTENT,
+        content.data.len() - range.len() + bytes.len() <= MAX_PAGE_CONTENT,
         "Edited page content is too large"
     );
-    let plan = rewrite_streams(&doc, content, vec![(segment.range, bytes)], 1)?;
+    let plan = rewrite_streams(&doc, content, vec![(range, bytes)], 1)?;
     apply_page_edit(&mut doc, page, plan)?;
     let live = live_objects(&doc)?;
     doc.objects.retain(|id, _| live.contains(id));
@@ -713,8 +692,48 @@ struct Segment {
     tj_group: Option<usize>,
     /// An explicit positioning operator set a new text origin before this string.
     independent_start: bool,
-    direct: bool,
+    direct_operand: Option<DirectOperand>,
     anchored_after: bool,
+}
+
+/// A complete text show, not an arbitrary glyph fragment. For a continuous
+/// array the address is the array itself and its first segment stores this.
+struct DirectOperand {
+    range: Range<usize>,
+    parts: usize,
+    array: bool,
+}
+
+fn direct_tj_group(tokens: &[Token<'_>]) -> bool {
+    let is_text =
+        |token: &Token<'_>| matches!(&token.kind, TokenKind::Text(bytes) if !bytes.is_empty());
+    if !(2..=64).contains(&tokens.len())
+        || !is_text(&tokens[0])
+        || !is_text(&tokens[tokens.len() - 1])
+    {
+        return false;
+    }
+    let mut previous_adjustment = false;
+    tokens.iter().all(|token| {
+        if is_text(token) {
+            previous_adjustment = false;
+            return true;
+        }
+        let TokenKind::Atom(value) = token.kind else {
+            return false;
+        };
+        // A large gap may encode a word boundary or a separate label. Only
+        // regroup normal kerning, never infer missing spaces or move words
+        // that the PDF positioned as visibly separate content.
+        let acceptable = !previous_adjustment
+            && token.is_number()
+            && std::str::from_utf8(value)
+                .ok()
+                .and_then(|s| s.parse::<f64>().ok())
+                .is_some_and(|n| n.abs() <= 150.0);
+        previous_adjustment = true;
+        acceptable
+    })
 }
 
 impl Segment {
@@ -1326,13 +1345,16 @@ fn scan_text(
                     }
                 }
                 let start = segments.len();
-                let direct;
+                let mut direct = None;
                 if op == b"TJ" {
                     ensure!(args.len() == 1, "Invalid PDF TJ operand");
-                    let TokenKind::Array(members) = args.pop().unwrap().kind else {
+                    let operand = args.pop().unwrap();
+                    let TokenKind::Array(members) = operand.kind else {
                         bail!("Invalid PDF TJ array");
                     };
-                    direct = members.len() == 1 && matches!(members[0].kind, TokenKind::Text(_));
+                    let single =
+                        members.len() == 1 && matches!(members[0].kind, TokenKind::Text(_));
+                    let continuous = direct_tj_group(&members);
                     let mut group = token.range.start;
                     for member in members {
                         if member.is_number() {
@@ -1347,8 +1369,20 @@ fn scan_text(
                             }
                         }
                     }
+                    if single && segments.len() == start + 1 {
+                        direct = Some(DirectOperand {
+                            range: segments[start].range.clone(),
+                            parts: 1,
+                            array: false,
+                        });
+                    } else if continuous && segments.len() >= start + 2 {
+                        direct = Some(DirectOperand {
+                            range: operand.range,
+                            parts: segments.len() - start,
+                            array: true,
+                        });
+                    }
                 } else {
-                    direct = op == b"Tj";
                     if matches!(op, b"'" | b"\"") {
                         independent_start = true;
                     }
@@ -1366,12 +1400,19 @@ fn scan_text(
                         &mut segments,
                         &mut decoded_bytes,
                     )?;
+                    if op == b"Tj" && segments.len() == start + 1 {
+                        direct = Some(DirectOperand {
+                            range: segments[start].range.clone(),
+                            parts: 1,
+                            array: false,
+                        });
+                    }
                 }
                 if let Some(segment) = segments.get_mut(start) {
                     segment.independent_start = std::mem::take(&mut independent_start);
                 }
-                if direct && segments.len() == start + 1 {
-                    segments[start].direct = true;
+                if let Some(direct) = direct {
+                    segments[start].direct_operand = Some(direct);
                     pending_direct = Some(start);
                 }
             }
@@ -1459,7 +1500,7 @@ fn add_segment(
             utf8_offsets,
             tj_group: None,
             independent_start: false,
-            direct: false,
+            direct_operand: None,
             anchored_after: false,
         });
     }

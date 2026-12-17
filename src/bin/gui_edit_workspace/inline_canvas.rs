@@ -82,6 +82,7 @@ pub(super) fn show(
     page: Rect,
     hits: &[Hit],
     active: &mut Option<Draft>,
+    reveal: bool,
 ) -> Option<CanvasEvent> {
     // Escape still discards an active field after it scrolls out of view.
     if let Some(draft) = active.as_ref() {
@@ -165,19 +166,21 @@ pub(super) fn show(
         } else if hovered || focused {
             paint.rect_filled(bounds, 3, HOVER);
         }
-        paint.rect_stroke(
-            bounds,
-            3,
-            Stroke::new(
-                if focused { 2.0 } else { 1.0_f32 },
-                if focused || hovered || hit.staged {
-                    ACCENT
-                } else {
-                    OUTLINE
-                },
-            ),
-            StrokeKind::Inside,
-        );
+        if hovered || focused || hit.staged || reveal {
+            paint.rect_stroke(
+                bounds,
+                3,
+                Stroke::new(
+                    if focused { 2.0 } else { 1.0_f32 },
+                    if focused || hovered || hit.staged {
+                        ACCENT
+                    } else {
+                        OUTLINE
+                    },
+                ),
+                StrokeKind::Inside,
+            );
+        }
     }
 
     if let Some((hit, text_rect)) = opened {
@@ -370,7 +373,7 @@ mod tests {
                 |context| {
                     CentralPanel::default().show(context, |ui| {
                         ui.set_clip_rect(ui.clip_rect().intersect(self.clip));
-                        action = show(ui, self.page, &self.hits, &mut self.active);
+                        action = show(ui, self.page, &self.hits, &mut self.active, false);
                     });
                 },
             );
