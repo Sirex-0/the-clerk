@@ -46,11 +46,13 @@ At the top of **Home**, **Quick tools** offers shortcuts to common tasks. Choose
 
 ### Edit a PDF and save a copy
 
-1. Use the document toolbar to switch between **Edit**, **Organize**, **Convert**, **View**, and **Protect**. **View** displays a read-only page preview; you cannot type directly onto the PDF.
-2. Choose **Edit → Find & Replace**, enter the exact, case-sensitive text and its replacement, and optionally limit it to selected pages. It cannot edit scans, outlined text, or unsupported fonts. For page order, choose **Organize → Organize pages**, then drag thumbnails or use the move controls. Undo and Redo apply to the pending order.
-3. Under **Save a copy**, choose a new filename and run the selected command, such as **Replace text**. The Clerk never overwrites the original or an existing output. After saving, switch from **Original** to **Saved copy** in the preview to check the result when available.
+1. On **Home**, choose **Edit PDF** and open a file. Under **Edit → Edit text on page**, click supported text in the preview. Type the replacement directly on the page and press **Enter** or select **Apply draft**. **Esc** closes the field without applying its changes.
+2. Select **Save edited copy** and use a new filename. The Clerk changes the selected text in the PDF itself, not a box drawn over it. It checks the source again before saving, and never overwrites the original or an existing output. Switch to **Saved copy** in the preview to review the exported page.
+3. To change matching text by string instead, use **Edit → Find & Replace**. For page order, use **Organize → Organize pages** and drag the thumbnails or use the move controls. Undo and Redo apply to the pending page order.
 
-On Windows, the editor tries the built-in PDF renderer for supported, unencrypted PDFs up to 128 MiB. It falls back to Poppler if needed. Previewing is optional: if neither renderer can display the PDF, the edit controls are still available.
+Direct editing stages one text run per save. It works with supported searchable text and font mappings that let the replacement fit without moving surrounding content. It does not reflow paragraphs or edit scanned, outlined, or otherwise unsupported text. If the page cannot offer a safe click target, the app explains why and leaves the PDF unchanged.
+
+On Windows, the editor tries the built-in PDF renderer for supported, unencrypted PDFs up to 128 MiB and falls back to Poppler if needed. Direct editing needs a page preview. Find & Replace can still work without one.
 
 In a batch, **Cancel** stops new work and discards the active result if it has not been published. Completed files stay in place.
 
@@ -84,7 +86,7 @@ The desktop app uses a clean, light workspace and keeps the supplied Clerk mark.
 | Image size presets | Photo under 50 KB: JPEG; image under 20 KB: lossless WebP with transparency |
 | Batch | Optimize PDFs or run either size preset on multiple files, with progress and Cancel |
 
-Find & Replace changes supported text rather than drawing a cover over it. Embedded TrueType fonts need a readable character map and all replacement glyphs already present in the PDF. A missing glyph or unsupported encoding fails without writing an output. It cannot edit scans, outlined text, encrypted files, or every font and layout. It does not reshape text or reflow paragraphs. See the [synthetic font tests](tests/fonts/README.md) to reproduce the checks.
+Find & Replace changes supported text rather than drawing a cover over it. It can match a literal phrase stored in adjacent strings within one unadjusted text operation; it does not join separate lines or text positioned with spacing adjustments. It reports the number of replacements after saving. Embedded TrueType fonts need a readable character map and all replacement glyphs already present in the PDF. A missing glyph or unsupported encoding fails without writing an output. It cannot edit scans, outlined text, encrypted files, or every font and layout. It does not reshape text or reflow paragraphs. See the [synthetic font tests](tests/fonts/README.md) to reproduce the checks.
 
 Cropping, overwriting text, watermarks, and page numbers are not redaction. Redaction permanently removes pixels in the selected rectangle in a new copy and flattens every page, discarding selectable text, links, forms, and metadata. Review that output before sharing.
 

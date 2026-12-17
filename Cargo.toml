@@ -7,13 +7,13 @@ default-run = "the-clerk"
 [features]
 default = []
 desktop = ["dep:eframe", "dep:rfd", "dep:windows"]
-windows-setup = ["desktop", "dep:sha2", "dep:windows"]
+windows-setup = ["desktop", "dep:windows"]
 windows-setup-embedded = ["windows-setup"]
 
 [dependencies]
 anyhow = "1"
 getrandom = "0.4"
-sha2 = { version = "0.10", optional = true }
+sha2 = "0.10"
 flate2 = "1"
 ttf-parser = "0.25"
 lopdf_sec = { package = "lopdf", version = "0.48", default-features = false }

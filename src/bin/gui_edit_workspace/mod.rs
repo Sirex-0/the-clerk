@@ -1,8 +1,9 @@
 //! The document workspace. Existing edit jobs still use the shared CLI
-//! parser and safe save-to-copy path; the preview is read-only.
+//! parser and safe save-to-copy path; only explicit saves change content.
 
 use std::{
     fs,
+    io::{Read, Write},
     path::{Path, PathBuf},
     sync::mpsc::{self, Receiver, TryRecvError},
 };
@@ -12,10 +13,13 @@ use eframe::egui::{
     self, vec2, Align, Align2, Button, Color32, FontId, Frame, Label, Layout, Rect, RichText,
     Sense, Stroke, StrokeKind, TextEdit, Ui,
 };
+use sha2::{Digest, Sha256};
 use the_clerk::thumbnails;
 
-use super::{Clerk, Tool, ACCENT, INK, LINE, MUTED, SELECTED};
+use super::{Clerk, JobSuccess, Tool, ACCENT, INK, LINE, MUTED, SELECTED};
 
+mod inline_canvas;
+mod inline_state;
 mod page_rail;
 #[cfg(windows)]
 mod windows_preview;
@@ -76,10 +80,15 @@ pub(super) fn supports(tool: Tool) -> bool {
     tool_tab(tool).is_some()
 }
 
+type SourceMark = (u64, std::time::SystemTime);
+pub(super) type InlineJob = Box<dyn FnOnce() -> Result<JobSuccess> + Send>;
+
 struct RenderedPage {
     page: u32,
     count: u32,
     pixels: image::RgbaImage,
+    stamp: Option<SourceMark>,
+    digest: Option<[u8; 32]>,
 }
 
 struct PendingPage {
@@ -92,6 +101,9 @@ struct PendingPage {
 pub(super) struct EditWorkspace {
     viewing: bool,
     fit_width: bool,
+    find_preview: bool,
+    find_focus: bool,
+    confirm_find_switch: bool,
     source: Option<PathBuf>,
     preview: Option<PathBuf>,
     saved: bool,
@@ -99,6 +111,10 @@ pub(super) struct EditWorkspace {
     count: u32,
     ticket: u64,
     image: Option<egui::TextureHandle>,
+    preview_stamp: Option<SourceMark>,
+    preview_digest: Option<[u8; 32]>,
+    inline: inline_state::State,
+    inline_dirty: bool,
     pending: Option<PendingPage>,
     error: Option<String>,
     pages_hidden: bool,
@@ -114,9 +130,53 @@ impl EditWorkspace {
         self.viewing = false;
     }
 
+    pub(super) fn enter_inline(&mut self) {
+        self.viewing = false;
+        self.inline.selected = true;
+    }
+
+    pub(super) fn leave_inline(&mut self) {
+        self.inline.selected = false;
+        self.inline.close_field();
+    }
+
+    pub(super) fn inline_selected(&self) -> bool {
+        self.inline.selected
+    }
+
+    pub(super) fn inline_issue(&self) -> Option<&'static str> {
+        if self.inline.saving {
+            Some("Saving the edited copy…")
+        } else if self.inline.has_field() {
+            Some("Apply or cancel the in-page draft first.")
+        } else if self.inline.staged_page().is_none() {
+            Some("Select text on the original page and apply a change.")
+        } else {
+            None
+        }
+    }
+
+    pub(super) fn inline_save(&self, source: &Path, output: &Path) -> Result<InlineJob> {
+        self.inline.job(source, output)
+    }
+
+    pub(super) fn mark_inline_save_started(&mut self) {
+        self.inline.saving = true;
+    }
+
+    pub(super) fn finish_inline_save(&mut self, success: bool) {
+        if !std::mem::take(&mut self.inline.saving) || !success {
+            return;
+        }
+        self.inline.discard();
+        self.saved = true;
+        self.invalidate(self.page.max(1));
+    }
+
     fn sync_document(&mut self, source: &Path, saved: Option<&Path>) {
         let changed_source = self.source.as_deref() != Some(source);
         if changed_source {
+            self.inline.source_changed();
             self.source = Some(source.to_path_buf());
             self.saved = false;
             self.fit_width = false;
@@ -140,6 +200,9 @@ impl EditWorkspace {
         self.page = page;
         self.count = 0;
         self.image = None;
+        self.preview_stamp = None;
+        self.preview_digest = None;
+        self.inline.close_field();
         self.error = None;
     }
 
@@ -161,6 +224,8 @@ impl EditWorkspace {
             Ok(frame) => {
                 self.page = frame.page;
                 self.count = frame.count;
+                self.preview_stamp = frame.stamp;
+                self.preview_digest = frame.digest;
                 let size = [
                     frame.pixels.width() as usize,
                     frame.pixels.height() as usize,
@@ -187,10 +252,11 @@ impl EditWorkspace {
         let page = self.page.max(1);
         let (sender, receiver) = mpsc::channel();
         let ctx = ctx.clone();
+        let fingerprint = self.inline.selected && !self.saved && !self.viewing;
         match std::thread::Builder::new()
             .name("clerk-editor-preview".into())
             .spawn(move || {
-                let result = render(&path, page);
+                let result = render(&path, page, fingerprint);
                 let _ = sender.send(result);
                 ctx.request_repaint();
             }) {
@@ -208,6 +274,11 @@ impl EditWorkspace {
     }
 
     fn turn_page(&mut self, page: u32) {
+        if self.inline.has_field() {
+            self.inline.transition_notice =
+                Some("Apply or cancel the in-page draft before changing pages.");
+            return;
+        }
         if self.pending.is_none() && (1..=self.count).contains(&page) && self.page != page {
             self.page = page;
             self.image = None;
@@ -322,7 +393,11 @@ impl EditWorkspace {
                         } else {
                             ui.label(RichText::new("Original").small().color(MUTED));
                         }
-                        if quiet(ui, "Refresh")
+                        if ui
+                            .add_enabled(
+                                !self.inline.has_field(),
+                                Button::new("Refresh").frame(false),
+                            )
                             .on_hover_text("Reload the page from disk")
                             .clicked()
                         {
@@ -331,6 +406,33 @@ impl EditWorkspace {
                     });
                 });
             self.sync_document(source, saved);
+            let wants_inline = self.inline.selected && !self.viewing && !self.saved;
+            if wants_inline
+                && self.image.is_some()
+                && self.preview_digest.is_none()
+                && self.preview_stamp.is_some()
+            {
+                // A non-edit preview did not need a byte identity. Reload
+                // before allowing a hit box over it.
+                self.invalidate(self.page.max(1));
+            }
+            let inline_key = if wants_inline {
+                self.image
+                    .as_ref()
+                    .zip(self.preview_stamp)
+                    .zip(self.preview_digest)
+                    .map(|((image, stamp), digest)| inline_state::ViewKey {
+                        path: source.to_owned(),
+                        page: self.page,
+                        ticket: self.ticket,
+                        stamp,
+                        digest,
+                        pixels: image.size(),
+                    })
+            } else {
+                None
+            };
+            self.inline.update(inline_key, ui.ctx());
             let height = (viewport - 83.0).clamp(150.0, 770.0);
             if let Some(image) = &self.image {
                 let size = image.size_vec2();
@@ -342,16 +444,18 @@ impl EditWorkspace {
                         .auto_shrink([false, false])
                         .show(ui, |ui| {
                             let layout = (size.y * width_scale + 25.0).max(height);
-                            Self::paint_page(
+                            self.inline_dirty |= Self::paint_page(
                                 ui,
                                 vec2(ui.available_width(), layout),
                                 image,
                                 width_scale,
+                                &mut self.inline,
                             );
                         });
                 } else {
                     let scale = width_scale.min((height - 25.0).max(1.0) / size.y);
-                    Self::paint_page(ui, vec2(width, height), image, scale);
+                    self.inline_dirty |=
+                        Self::paint_page(ui, vec2(width, height), image, scale, &mut self.inline);
                 }
             } else {
                 let (stage, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
@@ -391,7 +495,9 @@ impl EditWorkspace {
                         if self.count > 0 {
                             if ui
                                 .add_enabled(
-                                    self.pending.is_none() && self.page > 1,
+                                    self.pending.is_none()
+                                        && !self.inline.has_field()
+                                        && self.page > 1,
                                     Button::new("Previous"),
                                 )
                                 .clicked()
@@ -405,7 +511,9 @@ impl EditWorkspace {
                             );
                             if ui
                                 .add_enabled(
-                                    self.pending.is_none() && self.page < self.count,
+                                    self.pending.is_none()
+                                        && !self.inline.has_field()
+                                        && self.page < self.count,
                                     Button::new("Next"),
                                 )
                                 .clicked()
@@ -428,7 +536,13 @@ impl EditWorkspace {
         self.load(ui.ctx());
     }
 
-    fn paint_page(ui: &mut Ui, area: egui::Vec2, image: &egui::TextureHandle, scale: f32) {
+    fn paint_page(
+        ui: &mut Ui,
+        area: egui::Vec2,
+        image: &egui::TextureHandle,
+        scale: f32,
+        inline: &mut inline_state::State,
+    ) -> bool {
         let (stage, _) = ui.allocate_exact_size(area, Sense::hover());
         let rect = Rect::from_center_size(stage.center(), image.size_vec2() * scale);
         let painter = ui.painter();
@@ -445,10 +559,11 @@ impl EditWorkspace {
             Color32::WHITE,
         );
         painter.rect_stroke(rect, 1.0, Stroke::new(1.0_f32, LINE), StrokeKind::Outside);
+        inline.canvas(ui, rect)
     }
 }
 
-fn file_mark(path: &Path) -> Result<(u64, std::time::SystemTime)> {
+fn file_mark(path: &Path) -> Result<SourceMark> {
     let metadata = fs::metadata(path).context("Cannot read PDF source")?;
     ensure!(metadata.is_file(), "Choose a PDF file");
     Ok((metadata.len(), metadata.modified()?))
@@ -467,8 +582,46 @@ fn preview_help(error: &str) -> &'static str {
     }
 }
 
-fn render(path: &Path, requested: u32) -> Result<RenderedPage> {
-    render_at(path, requested, 720, PREVIEW_EDGE)
+fn snapshot_for_edit(path: &Path) -> Result<(tempfile::NamedTempFile, [u8; 32])> {
+    const LIMIT: u64 = 128 * 1024 * 1024;
+    let mut file = fs::File::open(path)?.take(LIMIT + 1);
+    let mut snapshot = tempfile::Builder::new().suffix(".pdf").tempfile()?;
+    let mut hasher = Sha256::new();
+    let mut chunk = [0_u8; 65_536];
+    let mut total = 0_u64;
+    loop {
+        let n = file.read(&mut chunk)?;
+        if n == 0 {
+            break;
+        }
+        total += n as u64;
+        ensure!(
+            total <= LIMIT,
+            "Direct editing supports PDFs up to 128 MiB."
+        );
+        hasher.update(&chunk[..n]);
+        snapshot.write_all(&chunk[..n])?;
+    }
+    snapshot.flush()?;
+    Ok((snapshot, hasher.finalize().into()))
+}
+
+fn render(path: &Path, requested: u32, fingerprint: bool) -> Result<RenderedPage> {
+    if !fingerprint {
+        return render_at(path, requested, 720, PREVIEW_EDGE);
+    }
+    let stamp = file_mark(path)?;
+    let (snapshot, digest) = snapshot_for_edit(path)?;
+    // The renderer is given the exact private bytes that were hashed, not
+    // a path that could be replaced with a same-length, same-mtime file.
+    let mut frame = render_at(snapshot.path(), requested, 720, PREVIEW_EDGE)?;
+    ensure!(
+        file_mark(path)? == stamp,
+        "The PDF changed while rendering. Refresh before editing."
+    );
+    frame.stamp = Some(stamp);
+    frame.digest = Some(digest);
+    Ok(frame)
 }
 
 fn render_at(
@@ -489,6 +642,8 @@ fn render_at(
                 page: requested.min(count),
                 count,
                 pixels,
+                stamp: Some(mark),
+                digest: None,
             });
         }
         Err(error) => error,
@@ -496,11 +651,12 @@ fn render_at(
     let result = render_poppler(path, requested, poppler_edge);
     #[cfg(windows)]
     let result = result.with_context(|| format!("Windows preview also failed: {native_error:#}"));
-    let rendered = result?;
+    let mut rendered = result?;
     ensure!(
         file_mark(path)? == mark,
         "The PDF changed while loading. Refresh the preview."
     );
+    rendered.stamp = Some(mark);
     Ok(rendered)
 }
 
@@ -516,6 +672,8 @@ fn render_poppler(path: &Path, requested: u32, edge: u32) -> Result<RenderedPage
         page,
         count,
         pixels,
+        stamp: None,
+        digest: None,
     })
 }
 
@@ -567,7 +725,245 @@ fn destination(app: &mut Clerk, ui: &mut Ui) {
     });
 }
 
+fn select_find_replace(app: &mut Clerk) {
+    if app.job.tool != Tool::Replace {
+        app.choose_tool(Tool::Replace);
+    }
+    app.edit_workspace.leave_inline();
+    app.edit_workspace.find_focus = true;
+    app.edit_workspace.confirm_find_switch = false;
+    app.status = None;
+}
+
+fn find_switch_confirmation(app: &mut Clerk, ctx: &egui::Context) {
+    if !app.edit_workspace.confirm_find_switch {
+        return;
+    }
+    let prompt = egui::Modal::new(egui::Id::new("switch-to-find-replace")).show(ctx, |ui| {
+        ui.set_max_width(360.0);
+        ui.heading("Open Find & Replace?");
+        ui.label("This discards typing that hasn’t been applied to the page. Any already-staged change stays in Direct edit.");
+        let mut choice = None;
+        ui.horizontal_wrapped(|ui| {
+            if ui.button("Keep editing").clicked() {
+                choice = Some(false);
+            }
+            if ui.button("Discard typing and switch").clicked() {
+                choice = Some(true);
+            }
+        });
+        choice
+    });
+    if prompt.inner == Some(true) {
+        select_find_replace(app);
+    } else if prompt.inner == Some(false) || prompt.should_close() {
+        app.edit_workspace.confirm_find_switch = false;
+    }
+}
+
+fn find_remedy(error: &str) -> Option<&'static str> {
+    let error = error.to_ascii_lowercase();
+    if error.contains("already exists") || error.contains("without overwriting") {
+        Some("Choose a different filename under Save a copy. Existing files will not be replaced.")
+    } else if error.contains("no editable match") || error.contains("no matching") {
+        Some("Check case, spaces and selected pages. Try a shorter exact phrase. Scans and outlined text cannot be replaced.")
+    } else if error.contains("encrypt") || error.contains("password") {
+        Some("Use Protect → Unlock to make an unlocked copy, then open that copy.")
+    } else if error.contains("glyph")
+        || error.contains("encoding")
+        || error.contains("cannot encode")
+    {
+        Some("Use characters already supported by the PDF’s font, or edit the original source document.")
+    } else {
+        None
+    }
+}
+
+fn find_field(ui: &mut Ui, title: &str, hint: &str, value: &mut String, focus: bool) -> bool {
+    let label = ui.label(RichText::new(title).strong());
+    let response = ui
+        .add(
+            TextEdit::singleline(value)
+                .hint_text(hint)
+                .desired_width(ui.available_width())
+                .margin(8),
+        )
+        .labelled_by(label.id);
+    if focus {
+        response.request_focus();
+    }
+    response.changed()
+}
+
+fn find_panel(app: &mut Clerk, ui: &mut Ui) {
+    section(ui, |ui| {
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new("Find & Replace")
+                    .size(22.0)
+                    .strong()
+                    .color(INK),
+            );
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let label = if app.edit_workspace.find_preview {
+                    "Hide preview"
+                } else {
+                    "Show preview"
+                };
+                if ui
+                    .button(label)
+                    .on_hover_text("Preview is optional. You can replace text without it.")
+                    .clicked()
+                {
+                    app.edit_workspace.find_preview = !app.edit_workspace.find_preview;
+                }
+            });
+        });
+        ui.label(
+            RichText::new(
+                "Change matching existing text in a new PDF. Case and spaces must match exactly.",
+            )
+            .small()
+            .color(MUTED),
+        );
+        ui.add_space(6.0);
+
+        let focus = std::mem::take(&mut app.edit_workspace.find_focus);
+        let mut changed = false;
+        if ui.available_width() >= 500.0 {
+            ui.columns(2, |columns| {
+                changed |= find_field(
+                    &mut columns[0],
+                    "Find",
+                    "Exact text to find",
+                    &mut app.job.find_text,
+                    focus,
+                );
+                changed |= find_field(
+                    &mut columns[1],
+                    "Replace with",
+                    "Leave blank to remove matches",
+                    &mut app.job.replace_with,
+                    false,
+                );
+            });
+        } else {
+            changed |= find_field(
+                ui,
+                "Find",
+                "Exact text to find",
+                &mut app.job.find_text,
+                focus,
+            );
+            changed |= find_field(
+                ui,
+                "Replace with",
+                "Leave blank to remove matches",
+                &mut app.job.replace_with,
+                false,
+            );
+        }
+
+        ui.add_space(4.0);
+        ui.horizontal_wrapped(|ui| {
+            let label = ui.label(RichText::new("Pages (optional)").strong());
+            changed |= ui
+                .add(
+                    TextEdit::singleline(&mut app.job.pages)
+                        .hint_text("All pages")
+                        .desired_width(105.0)
+                        .margin(7),
+                )
+                .labelled_by(label.id)
+                .changed();
+            ui.label(
+                RichText::new("For selected pages, enter numbers like 1,3,7.")
+                    .small()
+                    .color(MUTED),
+            );
+        });
+        if changed {
+            app.status = None;
+        }
+        ui.separator();
+        ui.label(RichText::new("Save a copy").strong());
+        ui.horizontal(|ui| {
+            let width = (ui.available_width() - 116.0).max(80.0);
+            if ui
+                .add(
+                    TextEdit::singleline(&mut app.job.output)
+                        .hint_text("Choose a new PDF filename")
+                        .desired_width(width)
+                        .margin(7),
+                )
+                .on_hover_text(&app.job.output)
+                .changed()
+            {
+                app.status = None;
+            }
+            if ui.button("Choose where…").clicked() {
+                app.save_as();
+            }
+        });
+        ui.label(
+            RichText::new(
+                "Save edited copy leaves the original and any existing output unchanged.",
+            )
+            .small()
+            .color(MUTED),
+        );
+        if let Some(Err(error)) = &app.status {
+            if let Some(remedy) = find_remedy(&format!("{error:#}")) {
+                ui.add_space(4.0);
+                ui.label(RichText::new(remedy).small().color(super::ERROR));
+            }
+        }
+    });
+}
+
 fn inspector(app: &mut Clerk, ui: &mut Ui) {
+    if app.job.tool == Tool::Replace && app.edit_workspace.inline_selected() {
+        section(ui, |ui| {
+            ui.label(RichText::new("DIRECT EDIT").small().strong().color(ACCENT));
+            ui.label(
+                RichText::new("Edit text on page")
+                    .size(20.0)
+                    .strong()
+                    .color(INK),
+            );
+            ui.label(RichText::new("Select supported text on the original page. Apply a draft, then save a new copy.").small().color(MUTED));
+            let state = &mut app.edit_workspace.inline;
+            if let Some(notice) = state.transition_notice {
+                ui.label(RichText::new(notice).small().color(MUTED));
+            }
+            if state.loading() {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label("Identifying editable text…");
+                });
+            } else if let Some(warning) = &state.warning {
+                ui.label(RichText::new(warning).small().color(super::ERROR));
+            } else if state.no_targets() {
+                ui.label(RichText::new("No supported text runs on this page. Try Find & Replace for other searchable text.").small().color(MUTED));
+            }
+            if let Some(page) = state.staged_page() {
+                ui.separator();
+                ui.label(
+                    RichText::new(format!("Unsaved text change · page {page}"))
+                        .small()
+                        .strong()
+                        .color(ACCENT),
+                );
+                if ui.button("Discard staged change").clicked() {
+                    state.discard();
+                    app.status = None;
+                }
+            }
+            ui.add_space(8.0);
+            destination(app, ui);
+        });
+        return;
+    }
     section(ui, |ui| {
         let (name, _, help) = app.job.tool.details();
         let heading = match tool_tab(app.job.tool) {
@@ -613,7 +1009,11 @@ fn commands(app: &mut Clerk, ui: &mut Ui, tools: &[(Tool, &str)]) {
         } else {
             button.frame(false)
         };
-        if ui.add(button).clicked() && !current {
+        if ui
+            .add_enabled(!app.edit_workspace.inline.has_field(), button)
+            .clicked()
+            && !current
+        {
             app.choose_tool(tool);
         }
     }
@@ -649,13 +1049,24 @@ fn ribbon(app: &mut Clerk, ui: &mut Ui, source: Option<&Path>) -> bool {
                 } else {
                     ui.label(RichText::new("No document open").color(MUTED));
                 }
-                if quiet(ui, "Open PDF…").clicked() {
+                if ui
+                    .add_enabled(
+                        !app.edit_workspace.inline.has_field(),
+                        Button::new("Open PDF…").frame(false),
+                    )
+                    .clicked()
+                {
                     app.browse();
                 }
             });
             ui.separator();
             ui.horizontal_wrapped(|ui| {
-                home = quiet(ui, "Home").clicked();
+                home = ui
+                    .add_enabled(
+                        !app.edit_workspace.inline.has_field(),
+                        Button::new("Home").frame(false),
+                    )
+                    .clicked();
                 for (tab, name, default_tool) in [
                     (Tab::Edit, "Edit", Tool::Replace),
                     (Tab::Organize, "Organize", Tool::Select),
@@ -674,7 +1085,10 @@ fn ribbon(app: &mut Clerk, ui: &mut Ui, source: Option<&Path>) -> bool {
                     } else {
                         RichText::new(name).color(MUTED)
                     };
-                    let response = ui.add(Button::new(label).frame(false));
+                    let response = ui.add_enabled(
+                        !app.edit_workspace.inline.has_field(),
+                        Button::new(label).frame(false),
+                    );
                     if selected {
                         let bottom = response.rect.bottom() + 1.0;
                         ui.painter().line_segment(
@@ -688,12 +1102,16 @@ fn ribbon(app: &mut Clerk, ui: &mut Ui, source: Option<&Path>) -> bool {
                     if response.clicked() && !selected {
                         if tab == Tab::View {
                             app.edit_workspace.viewing = true;
+                            app.edit_workspace.inline.close_field();
                         } else {
                             app.edit_workspace.leave_view();
                             // Returning from View within the same tool group
                             // should not reset the draft or destination.
                             if tool_tab(app.job.tool) != Some(tab) {
                                 app.choose_tool(default_tool);
+                                if tab == Tab::Edit {
+                                    app.edit_workspace.enter_inline();
+                                }
                             }
                         }
                     }
@@ -712,7 +1130,30 @@ fn ribbon(app: &mut Clerk, ui: &mut Ui, source: Option<&Path>) -> bool {
                     return;
                 }
                 match tool_tab(app.job.tool).unwrap_or(Tab::Edit) {
-                    Tab::Edit => commands(app, ui, EDIT),
+                    Tab::Edit => {
+                        let is_text = app.job.tool == Tool::Replace;
+                        let inline = is_text && app.edit_workspace.inline_selected();
+                        if ui.selectable_label(inline, "Edit text on page").clicked() && !inline {
+                            if !is_text {
+                                app.choose_tool(Tool::Replace);
+                            }
+                            app.edit_workspace.enter_inline();
+                            app.status = None;
+                        }
+                        if ui
+                            .add(Button::new("Find & Replace").selected(is_text && !inline))
+                            .on_hover_text("Replace exact text through the form. A page preview is not required.")
+                            .clicked()
+                            && (!is_text || inline)
+                        {
+                            if app.edit_workspace.inline.has_field() {
+                                app.edit_workspace.confirm_find_switch = true;
+                            } else {
+                                select_find_replace(app);
+                            }
+                        }
+                        commands(app, ui, &EDIT[1..]);
+                    }
                     Tab::Organize => commands(app, ui, ORGANIZE),
                     Tab::Protect => commands(app, ui, PROTECT),
                     Tab::Convert => {
@@ -735,12 +1176,27 @@ pub(super) fn show(app: &mut Clerk, ui: &mut Ui) {
         app.go_home();
         return;
     }
+    if app.job.tool != Tool::Replace {
+        app.edit_workspace.leave_inline();
+    }
     ui.add_space(8.0);
     let viewport = ui.available_height();
+    let body_id = if app.job.tool == Tool::Replace
+        && !app.edit_workspace.inline_selected()
+        && !app.edit_workspace.viewing()
+    {
+        "find-replace-body"
+    } else {
+        "document-workspace-body"
+    };
     egui::ScrollArea::vertical()
-        .id_salt("document-workspace-body")
+        .id_salt(body_id)
         .auto_shrink([false, false])
         .show(ui, |ui| body(app, ui, viewport));
+    find_switch_confirmation(app, ui.ctx());
+    if std::mem::take(&mut app.edit_workspace.inline_dirty) {
+        app.status = None;
+    }
     if let Some(path) = app.job.inputs.first().map(Path::new) {
         if let Some(texture) = app.edit_workspace.cover_for(path) {
             app.recents.remember_page_preview(path, texture);
@@ -799,6 +1255,17 @@ fn body(app: &mut Clerk, ui: &mut Ui, viewport: f32) {
             viewport,
             ui.available_width() >= 810.0,
         );
+        return;
+    }
+    if app.job.tool == Tool::Replace && !app.edit_workspace.inline_selected() {
+        app.edit_workspace.sync_document(&source, saved.as_deref());
+        app.edit_workspace.inline.update(None, ui.ctx());
+        find_panel(app, ui);
+        if app.edit_workspace.find_preview {
+            ui.add_space(8.0);
+            app.edit_workspace
+                .document(ui, &source, saved.as_deref(), viewport, false);
+        }
         return;
     }
     if app.job.tool == Tool::Select {
@@ -914,6 +1381,100 @@ mod tests {
     }
 
     #[test]
+    fn compact_find_replace_is_reachable_from_home_without_preview() -> Result<()> {
+        let folder = tempfile::tempdir()?;
+        let html = folder.path().join("form.html");
+        let source = folder.path().join("form.pdf");
+        let destination = folder.path().join("form-edited.pdf");
+        fs::write(&html, "<p>First DRAFT page.</p><p>Keep this line.</p>")?;
+        the_clerk::html::html_to_pdf(&html, &source)?;
+        let original = fs::read(&source)?;
+        let mut app = Clerk {
+            test_pdf_selection: Some(source.clone()),
+            ..Clerk::default()
+        };
+        let ctx = egui::Context::default();
+        super::super::configure(&ctx);
+        let viewport = Rect::from_min_size(egui::Pos2::ZERO, vec2(720.0, 520.0));
+        let compact = |app: &mut Clerk, events: Vec<Event>| {
+            ctx.run(
+                RawInput {
+                    screen_rect: Some(viewport),
+                    events,
+                    ..RawInput::default()
+                },
+                |ctx| app.show(ctx),
+            )
+        };
+        let press = |app: &mut Clerk, output: &egui::FullOutput, text: &str| {
+            let pos = position(output, text).unwrap_or_else(|| panic!("Missing control: {text}"));
+            assert!(viewport.contains(pos), "{text} is outside the viewport");
+            let event = |pressed| Event::PointerButton {
+                pos,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            };
+            let _ = compact(app, vec![Event::PointerMoved(pos), event(true)]);
+            compact(app, vec![event(false)])
+        };
+        let home = compact(&mut app, vec![]);
+        let _ = press(&mut app, &home, "Open PDF");
+        let editor = compact(&mut app, vec![]);
+        assert!(app.edit_workspace.inline_selected());
+        let _ = press(&mut app, &editor, "Find & Replace");
+        assert!(!app.edit_workspace.inline_selected());
+        assert!(!app.edit_workspace.find_preview);
+        let form = compact(&mut app, vec![]);
+        for text in [
+            "Exact text to find",
+            "Leave blank to remove matches",
+            "Save a copy",
+            "Save edited copy",
+            "Enter the text to find.",
+        ] {
+            assert!(
+                position(&form, text).is_some_and(|p| viewport.contains(p)),
+                "{text} not visible"
+            );
+        }
+
+        let _ = press(&mut app, &form, "Exact text to find");
+        let input = compact(&mut app, vec![Event::Text("DRAFT".into())]);
+        let _ = press(&mut app, &input, "Leave blank to remove matches");
+        let form = compact(&mut app, vec![Event::Text("FINAL".into())]);
+        assert_eq!(app.job.find_text, "DRAFT");
+        assert_eq!(app.job.replace_with, "FINAL");
+        assert!(!destination.exists());
+
+        let _ = press(&mut app, &form, "Save edited copy");
+        let worker = app.worker.take().context("Find & Replace didn't start")?;
+        let status = worker.recv_timeout(std::time::Duration::from_secs(15))??;
+        app.status = Some(Ok(status));
+        let output = compact(&mut app, vec![]);
+        assert!(position(&output, "Saved").is_some());
+        let edited = lopdf::Document::load(&destination)?.extract_text(&[1])?;
+        assert!(edited.contains("First FINAL page."), "{edited:?}");
+        assert!(edited.contains("Keep this line."));
+        assert_eq!(fs::read(&source)?, original);
+        Ok(())
+    }
+
+    #[test]
+    fn find_replace_explains_failures_without_asking_for_a_preview() {
+        assert!(find_remedy("No editable match")
+            .unwrap()
+            .contains("shorter exact phrase"));
+        assert!(find_remedy("Output already exists: copy.pdf")
+            .unwrap()
+            .contains("different filename"));
+        assert!(find_remedy("Encrypted documents are not supported")
+            .unwrap()
+            .contains("Protect"));
+        assert!(find_remedy("Unsupported glyph").unwrap().contains("font"));
+    }
+
+    #[test]
     fn document_ribbon_routes_edit_and_grouped_exports_and_view_keeps_draft() {
         let ctx = egui::Context::default();
         super::super::configure(&ctx);
@@ -998,6 +1559,8 @@ mod tests {
                 page: 3,
                 count: 3,
                 pixels: image::RgbaImage::new(1, 1),
+                stamp: None,
+                digest: None,
             }))
             .unwrap();
         workspace.poll(&ctx);

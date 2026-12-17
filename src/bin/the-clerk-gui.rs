@@ -737,6 +737,7 @@ impl Clerk {
 
     fn open_pdf_for_editing(&mut self, path: PathBuf) {
         self.choose_tool(Tool::Replace);
+        self.edit_workspace.enter_inline();
         self.add_files(vec![path]);
     }
 
@@ -887,7 +888,45 @@ impl Clerk {
     }
 
     fn start(&mut self, ctx: &egui::Context) -> Result<()> {
+        let inline = self.job.tool == Tool::Replace && self.edit_workspace.inline_selected();
         let run: Box<dyn FnOnce() -> Result<JobSuccess> + Send> = match self.job.tool {
+            Tool::Replace if inline => {
+                self.job.validate_paths()?;
+                self.edit_workspace
+                    .inline_save(Path::new(&self.job.inputs[0]), Path::new(&self.job.output))?
+            }
+            Tool::Replace => {
+                self.job.validate_paths()?;
+                if let Some(issue) = self.job.replace_text_issue() {
+                    bail!("{issue}");
+                }
+                let pages = if self.job.pages.trim().is_empty() {
+                    Vec::new()
+                } else {
+                    the_clerk::parse_pages(&self.job.pages)?
+                };
+                let input = PathBuf::from(&self.job.inputs[0]);
+                let output = PathBuf::from(&self.job.output);
+                let find = self.job.find_text.clone();
+                let replacement = self.job.replace_with.clone();
+                Box::new(move || {
+                    let count = the_clerk::text_edit::replace_text(
+                        &input,
+                        &output,
+                        &find,
+                        &replacement,
+                        &pages,
+                    )?;
+                    let noun = if count == 1 {
+                        "occurrence"
+                    } else {
+                        "occurrences"
+                    };
+                    Ok(JobSuccess {
+                        note: Some(format!("Replaced {count} {noun} in the saved copy.")),
+                    })
+                })
+            }
             tool @ (Tool::Protect | Tool::Unlock) => {
                 self.job.validate_paths()?;
                 ensure!(
@@ -983,6 +1022,9 @@ impl Clerk {
                 wake.request_repaint();
             })
             .context("Could not start the file operation")?;
+        if inline {
+            self.edit_workspace.mark_inline_save_started();
+        }
         self.worker = Some(rx);
         Ok(())
     }
@@ -1004,6 +1046,8 @@ impl Clerk {
             }
         }
         self.worker = None;
+        self.edit_workspace
+            .finish_inline_save(matches!(self.status, Some(Ok(_))));
         if self.close_when_done && matches!(self.status, Some(Ok(_))) {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
@@ -1122,6 +1166,11 @@ impl Clerk {
                 }
                 if response.clicked() && !active {
                     self.choose_tool(tool);
+                    // The rail's explicit Find & Replace command always opens
+                    // the form, even after resuming from direct editing.
+                    if tool == Tool::Replace {
+                        self.edit_workspace.leave_inline();
+                    }
                 }
             }
         }
@@ -1904,7 +1953,14 @@ impl Clerk {
             Some("Enter the watermark text.")
         } else if job.tool == Tool::Watermark && job.watermark.trim().chars().count() > 120 {
             Some("Keep the watermark to 120 characters.")
-        } else if let (Tool::Replace, Some(issue)) = (job.tool, job.replace_text_issue()) {
+        } else if let (Tool::Replace, Some(issue)) = (
+            job.tool,
+            if self.edit_workspace.inline_selected() {
+                self.edit_workspace.inline_issue()
+            } else {
+                job.replace_text_issue()
+            },
+        ) {
             Some(issue)
         } else if job.tool == Tool::Compare && job.inputs.len() != 2 {
             Some("Add both versions of the PDF.")
@@ -2849,12 +2905,19 @@ mod tests {
         assert!(app.job.tool == Tool::Replace);
         assert!(app.surface == Surface::Workspace);
         assert_eq!(app.job.inputs, [source.to_string_lossy().into_owned()]);
+        assert!(app.edit_workspace.inline_selected());
+        // Keep the older Find & Replace path covered separately from direct editing.
+        app.edit_workspace.leave_inline();
         app.job.find_text = "DRAFT".into();
         app.job.replace_with = "FINAL".into();
         let layout = ctx.run(RawInput::default(), |ctx| app.show(ctx));
         let _ = ctx.run(click(&layout, "Save edited copy"), |ctx| app.show(ctx));
         let receiver = app.worker.take().context("button did not start a job")?;
-        receiver.recv_timeout(Duration::from_secs(15))??;
+        let result = receiver.recv_timeout(Duration::from_secs(15))??;
+        assert_eq!(
+            result.note.as_deref(),
+            Some("Replaced 1 occurrence in the saved copy.")
+        );
         let modified =
             lopdf::Document::load(dir.path().join("text-edited.pdf"))?.extract_text(&[1])?;
         assert!(

@@ -316,7 +316,8 @@ fn paths(words: &[&str]) -> Vec<PathBuf> {
     words.iter().map(PathBuf::from).collect()
 }
 
-fn parse_pages(s: &str) -> Result<Vec<u32>> {
+/// Parse a comma-separated list of one-based PDF page numbers.
+pub fn parse_pages(s: &str) -> Result<Vec<u32>> {
     s.split(',')
         .map(|s| {
             let number = s

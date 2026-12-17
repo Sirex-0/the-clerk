@@ -4,20 +4,221 @@
 use anyhow::{bail, ensure, Context, Result};
 use flate2::{Decompress, FlushDecompress, Status};
 use lopdf::{Dictionary, Document, Object, ObjectId, Stream};
-use std::{collections::HashMap, ops::Range, path::Path, rc::Rc};
+use sha2::{Digest, Sha256};
+use std::{
+    collections::{HashMap, HashSet},
+    fs::File,
+    io::Read,
+    ops::Range,
+    path::Path,
+    rc::Rc,
+};
 use ttf_parser::{Face, GlyphId, PlatformId};
 
 use crate::{edit, optimize::live_objects};
+
+mod geometry;
+pub use geometry::{page_text_runs, PageRuns, TextRun};
 
 const MAX_PAGE_CONTENT: usize = 16 * 1024 * 1024;
 const MAX_TOKENS: usize = 524_288;
 const MAX_TEXT: usize = 256;
 const MAX_OBJECT_NUMBER: u32 = 8_388_607;
+const MAX_DIRECT_PDF: u64 = 128 * 1024 * 1024;
+
+/// The direct-edit catalog's address of one whole PDF text operand.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TextTarget {
+    /// One-based page number in the original file.
+    pub page: u32,
+    pub stream_id: ObjectId,
+    /// Offset of the opening string delimiter in the *decoded* stream.
+    pub operand_offset: usize,
+    pub original: String,
+    /// SHA-256 of the exact PDF snapshot used to calculate this target.
+    pub document_sha256: [u8; 32],
+}
 
 struct PageEdit {
     contents: Object,
     new_streams: Vec<(ObjectId, Stream)>,
     count: usize,
+}
+
+/// Save a copy with exactly the clicked, still-current text operand replaced.
+/// Only full, independently positioned text-show instructions are eligible.
+/// This does not reflow surrounding text or place an overlay on the page.
+pub fn replace_text_at(
+    input: &Path,
+    output: &Path,
+    target: &TextTarget,
+    replacement: &str,
+) -> Result<()> {
+    ensure!(
+        !target.original.trim().is_empty() && direct_text_safe(&target.original),
+        "The selected text is not an editable text run"
+    );
+    ensure!(
+        direct_text_safe(replacement),
+        "Replacement text must be at most {MAX_TEXT} characters, without control characters"
+    );
+    ensure!(target.original != replacement, "The text has not changed");
+    ensure!(
+        !output.try_exists()?,
+        "Output already exists: {}",
+        output.display()
+    );
+
+    let (mut doc, pages, sha256) = direct_open(input)?;
+    ensure!(
+        sha256 == target.document_sha256,
+        "The PDF changed after preview. Refresh and select the text again"
+    );
+    let page = edit::selection(&pages, &[target.page])?[0];
+    let content = page_content(&doc, page)?.context("This PDF page has no editable text")?;
+    let mut streams = content
+        .ids
+        .iter()
+        .zip(&content.ranges)
+        .filter(|(id, _)| **id == target.stream_id);
+    let (_, scope) = streams
+        .next()
+        .context("Cannot locate the selected PDF text")?;
+    ensure!(
+        streams.next().is_none(),
+        "The selected content stream occurs more than once on this page"
+    );
+    let offset = scope
+        .start
+        .checked_add(target.operand_offset)
+        .filter(|offset| scope.contains(offset))
+        .context("Cannot locate the selected PDF text")?;
+    let resources = edit::inherited(&doc, page, b"Resources")?
+        .map(|v| doc.dereference(v).and_then(|(_, v)| v.as_dict()))
+        .transpose()?;
+    let mut fonts = FontCache::new();
+    let segment = scan_text(&doc, resources, &content.data, &mut fonts)?
+        .into_iter()
+        .find(|segment| segment.range.start == offset)
+        .context("Cannot locate the selected PDF text")?;
+    ensure!(
+        segment.range.end <= scope.end && segment.text == target.original,
+        "The selected PDF text no longer matches its original location"
+    );
+    ensure!(
+        segment.direct && segment.anchored_after,
+        "This PDF text cannot be edited separately without moving nearby text"
+    );
+
+    let encoded = segment.encoding.encode(replacement)?;
+    geometry::validate_replacement(&doc, page, &content, target, replacement)?;
+    let mut bytes = vec![b'<'];
+    push_hex(&mut bytes, &encoded)?;
+    bytes.push(b'>');
+    ensure!(
+        content.data.len() - segment.range.len() + bytes.len() <= MAX_PAGE_CONTENT,
+        "Edited page content is too large"
+    );
+    let plan = rewrite_streams(&doc, content, vec![(segment.range, bytes)], 1)?;
+    apply_page_edit(&mut doc, page, plan)?;
+    let live = live_objects(&doc)?;
+    doc.objects.retain(|id, _| live.contains(id));
+    ensure!(
+        direct_fingerprint(input)? == sha256,
+        "The PDF changed while editing. Refresh and select the text again"
+    );
+    edit::save(doc, output, pages.len())
+}
+
+fn direct_text_safe(text: &str) -> bool {
+    text.chars().count() <= MAX_TEXT
+        && !text.chars().any(|ch| {
+            ch.is_control()
+                || matches!(ch,
+                    '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}'
+                    | '\u{2060}'..='\u{206f}' | '\u{feff}' | '\u{fffd}'
+                )
+        })
+}
+
+fn direct_source(path: &Path) -> Result<std::io::Take<File>> {
+    let source = File::open(path).with_context(|| format!("Cannot read {}", path.display()))?;
+    let meta = source.metadata()?;
+    ensure!(
+        meta.is_file() && (1..=MAX_DIRECT_PDF).contains(&meta.len()),
+        "Direct text editing supports PDF files up to 128 MiB"
+    );
+    Ok(source.take(MAX_DIRECT_PDF + 1))
+}
+
+/// Hash a bounded input file for direct-edit catalog/preview freshness checks.
+/// For exact render synchronization, hash and render the same private snapshot.
+pub fn direct_fingerprint(path: &Path) -> Result<[u8; 32]> {
+    let mut file = direct_source(path)?;
+    let mut buffer = [0; 64 * 1024];
+    let mut sha = Sha256::new();
+    let mut total = 0_u64;
+    loop {
+        let read = file.read(&mut buffer)?;
+        if read == 0 {
+            break;
+        }
+        total += read as u64;
+        ensure!(
+            total <= MAX_DIRECT_PDF,
+            "PDF grew beyond the direct-edit limit"
+        );
+        sha.update(&buffer[..read]);
+    }
+    Ok(sha.finalize().into())
+}
+
+fn direct_open(path: &Path) -> Result<(Document, Vec<ObjectId>, [u8; 32])> {
+    // Compute the digest and parse the *same* bytes. Reopening the path to
+    // parse could otherwise associate the user's selection with another file.
+    let mut bytes = Vec::new();
+    direct_source(path)?.read_to_end(&mut bytes)?;
+    ensure!(
+        bytes.len() as u64 <= MAX_DIRECT_PDF,
+        "PDF grew beyond the direct-edit limit"
+    );
+    let sha256 = Sha256::digest(&bytes).into();
+    let mut doc = Document::load_mem(&bytes).context("Cannot read this PDF")?;
+    ensure!(
+        !doc.trailer.has(b"Encrypt") && doc.encryption_state.is_none(),
+        "Unlock this PDF before editing its text"
+    );
+    let catalog = doc.catalog()?;
+    ensure!(
+        !catalog.has(b"Perms"),
+        "Editing this PDF could invalidate a digital signature"
+    );
+    ensure!(
+        !catalog.has(b"AcroForm")
+            && !catalog.has(b"OCProperties")
+            && !catalog.has(b"StructTreeRoot"),
+        "Direct text editing does not support interactive forms, layered, or tagged PDFs"
+    );
+    let expected = catalog
+        .get_deref(b"Pages", &doc)?
+        .as_dict()?
+        .get_deref(b"Count", &doc)?
+        .as_i64()?;
+    let live = live_objects(&doc)?;
+    doc.objects.retain(|id, _| live.contains(id));
+    doc.max_id = doc.objects.keys().next_back().context("Empty PDF")?.0;
+    doc.trailer.remove(b"XRefStm");
+    let mut seen = HashSet::new();
+    let mut pages = Vec::new();
+    for id in doc.page_iter() {
+        ensure!(seen.insert(id), "Duplicate page in the PDF page tree");
+        pages.push(id);
+    }
+    ensure!(
+        !pages.is_empty() && pages.len() as i64 == expected,
+        "Empty or damaged PDF page tree"
+    );
+    Ok((doc, pages, sha256))
 }
 
 /// Replace case-sensitive, literal Unicode text in selected one-based pages.
@@ -62,19 +263,15 @@ pub fn replace_text(
         let plan = edit_page(&doc, id, from, to, &mut fonts)
             .with_context(|| format!("Cannot edit page {number}"))?;
         if let Some(plan) = plan {
-            for (id, stream) in plan.new_streams {
-                doc.set_object(id, stream);
-                doc.max_id = id.0;
-            }
-            doc.get_dictionary_mut(id)?.set("Contents", plan.contents);
             count = count
                 .checked_add(plan.count)
                 .context("Too many replacements")?;
+            apply_page_edit(&mut doc, id, plan)?;
         }
     }
     ensure!(
         count > 0,
-        "No editable match. Scanned or outlined text isn't searchable; matches must appear inside a single supported PDF text string"
+        "No editable match. Check exact case and spaces. Scanned, outlined, or unsupported text cannot be replaced"
     );
 
     // Pages can share a content stream. Use a separate stream for each edited
@@ -85,13 +282,14 @@ pub fn replace_text(
     Ok(count)
 }
 
-fn edit_page(
-    doc: &Document,
-    page: ObjectId,
-    from: &str,
-    to: &str,
-    fonts: &mut FontCache,
-) -> Result<Option<PageEdit>> {
+struct PageContent {
+    ids: Vec<ObjectId>,
+    ranges: Vec<Range<usize>>,
+    data: Vec<u8>,
+    was_array: bool,
+}
+
+fn page_content(doc: &Document, page: ObjectId) -> Result<Option<PageContent>> {
     let page_dict = doc.get_dictionary(page)?;
     let Ok(contents) = page_dict.get(b"Contents") else {
         return Ok(None);
@@ -126,11 +324,35 @@ fn edit_page(
         ranges.push(start..data.len());
     }
 
+    Ok(Some(PageContent {
+        ids,
+        ranges,
+        data,
+        was_array,
+    }))
+}
+
+fn edit_page(
+    doc: &Document,
+    page: ObjectId,
+    from: &str,
+    to: &str,
+    fonts: &mut FontCache,
+) -> Result<Option<PageEdit>> {
+    let Some(content) = page_content(doc, page)? else {
+        return Ok(None);
+    };
+    let data = &content.data;
+
     let resources = edit::inherited(doc, page, b"Resources")?
         .map(|v| doc.dereference(v).and_then(|(_, v)| v.as_dict()))
         .transpose()?;
-    let segments = scan_text(doc, resources, &data, fonts)?;
     let pattern = Pattern::new(from.as_bytes());
+    let segments = coalesce_tj_matches(
+        scan_text(doc, resources, data, fonts)?,
+        &content.ranges,
+        &pattern,
+    );
     let may_have_implicit_space = from.trim().contains(' ');
     ensure!(
         !pattern.spans_segments(&segments, false)
@@ -178,6 +400,77 @@ fn edit_page(
         return Ok(None);
     }
 
+    Ok(Some(rewrite_streams(doc, content, patches, count)?))
+}
+
+/// Consecutive strings in a single TJ with no displacement are equivalent to
+/// one string in the same font. Join them only when a literal match actually
+/// crosses a boundary. Independent shows, nonzero kerning and physical stream
+/// boundaries remain untouched.
+fn coalesce_tj_matches(
+    segments: Vec<Segment>,
+    scopes: &[Range<usize>],
+    pattern: &Pattern<'_>,
+) -> Vec<Segment> {
+    let mut segments = segments.into_iter().peekable();
+    let mut result = Vec::new();
+    while let Some(first) = segments.next() {
+        let group = first.tj_group;
+        let scope = scopes.get(scopes.partition_point(|scope| scope.end <= first.range.start));
+        let joined = |next: &Segment| {
+            group.is_some()
+                && group == next.tj_group
+                && scope.is_some_and(|scope| next.range.end <= scope.end)
+        };
+        if !segments.peek().is_some_and(joined) {
+            result.push(first);
+            continue;
+        }
+        let mut run = vec![first];
+        while segments.peek().is_some_and(joined) {
+            run.push(segments.next().unwrap());
+        }
+        if !pattern.spans_segments(&run, false) {
+            result.extend(run);
+            continue;
+        }
+        let mut run = run.into_iter();
+        let mut first = run.next().unwrap();
+        for next in run {
+            let offset = first.text.len() as u32;
+            first
+                .utf8_offsets
+                .extend(next.utf8_offsets.into_iter().skip(1).map(|n| n + offset));
+            first.text.push_str(&next.text);
+            first.bytes.extend(next.bytes);
+            first.range.end = next.range.end;
+        }
+        result.push(first);
+    }
+    result
+}
+
+fn apply_page_edit(doc: &mut Document, page: ObjectId, plan: PageEdit) -> Result<()> {
+    for (id, stream) in plan.new_streams {
+        doc.set_object(id, stream);
+        doc.max_id = id.0;
+    }
+    doc.get_dictionary_mut(page)?.set("Contents", plan.contents);
+    Ok(())
+}
+
+fn rewrite_streams(
+    doc: &Document,
+    content: PageContent,
+    patches: Vec<(Range<usize>, Vec<u8>)>,
+    count: usize,
+) -> Result<PageEdit> {
+    let PageContent {
+        mut ids,
+        ranges,
+        data,
+        was_array,
+    } = content;
     let mut new_streams = Vec::new();
     let mut remaining = patches.into_iter().peekable();
     let mut max_id = doc.max_id;
@@ -222,11 +515,11 @@ fn edit_page(
     } else {
         Object::Reference(ids[0])
     };
-    Ok(Some(PageEdit {
+    Ok(PageEdit {
         contents,
         new_streams,
         count,
-    }))
+    })
 }
 
 fn push_hex(to: &mut Vec<u8>, bytes: &[u8]) -> Result<()> {
@@ -416,6 +709,12 @@ struct Segment {
     encoding: Rc<Encoding>,
     text: String,
     utf8_offsets: Vec<u32>,
+    /// Identifies a run of strings within a single TJ without a nonzero adjustment.
+    tj_group: Option<usize>,
+    /// An explicit positioning operator set a new text origin before this string.
+    independent_start: bool,
+    direct: bool,
+    anchored_after: bool,
 }
 
 impl Segment {
@@ -932,7 +1231,9 @@ fn scan_text(
     let mut stack = Vec::new();
     let mut in_text = false;
     let mut args = Vec::new();
-    let mut segments = Vec::new();
+    let mut segments: Vec<Segment> = Vec::new();
+    let mut pending_direct: Option<usize> = None;
+    let mut independent_start = true;
     let mut decoded_bytes = MAX_PAGE_CONTENT;
     let mut page_fonts = HashMap::<Vec<u8>, Rc<Encoding>>::new();
     while let Some(token) = lexer.next(0)? {
@@ -964,6 +1265,10 @@ fn scan_text(
                     "Unbalanced PDF text object"
                 );
                 in_text = !in_text;
+                independent_start = true;
+                if let Some(i) = pending_direct.take() {
+                    segments[i].anchored_after = true;
+                }
             }
             b"Tf" => {
                 ensure!(
@@ -1013,17 +1318,40 @@ fn scan_text(
                     page_fonts.insert(font.to_vec(), Rc::clone(&known));
                     known
                 };
+                if let Some(i) = pending_direct.take() {
+                    // A quote starts a new positioned line before showing
+                    // text. A normal show continues from the earlier advance.
+                    if matches!(op, b"'" | b"\"") {
+                        segments[i].anchored_after = true;
+                    }
+                }
+                let start = segments.len();
+                let direct;
                 if op == b"TJ" {
                     ensure!(args.len() == 1, "Invalid PDF TJ operand");
                     let TokenKind::Array(members) = args.pop().unwrap().kind else {
                         bail!("Invalid PDF TJ array");
                     };
+                    direct = members.len() == 1 && matches!(members[0].kind, TokenKind::Text(_));
+                    let mut group = token.range.start;
                     for member in members {
-                        if !member.is_number() {
+                        if member.is_number() {
+                            if !member.is_exact_zero() {
+                                group = member.range.start;
+                            }
+                        } else {
+                            let next = segments.len();
                             add_segment(member, &encoding, &mut segments, &mut decoded_bytes)?;
+                            if let Some(segment) = segments.get_mut(next) {
+                                segment.tj_group = Some(group);
+                            }
                         }
                     }
                 } else {
+                    direct = op == b"Tj";
+                    if matches!(op, b"'" | b"\"") {
+                        independent_start = true;
+                    }
                     ensure!(
                         (op == b"\""
                             && args.len() == 3
@@ -1039,6 +1367,26 @@ fn scan_text(
                         &mut decoded_bytes,
                     )?;
                 }
+                if let Some(segment) = segments.get_mut(start) {
+                    segment.independent_start = std::mem::take(&mut independent_start);
+                }
+                if direct && segments.len() == start + 1 {
+                    segments[start].direct = true;
+                    pending_direct = Some(start);
+                }
+            }
+            b"Td" | b"TD" | b"Tm" | b"T*" => {
+                let expected = match op {
+                    b"Tm" => 6,
+                    b"T*" => 0,
+                    _ => 2,
+                };
+                if in_text && args.len() == expected && args.iter().all(Token::is_number) {
+                    independent_start = true;
+                    if let Some(i) = pending_direct.take() {
+                        segments[i].anchored_after = true;
+                    }
+                }
             }
             b"BI" | b"ID" | b"EI" => bail!("Inline images prevent a safe edit of this page"),
             b"BDC" | b"DP" => {
@@ -1050,8 +1398,7 @@ fn scan_text(
             | b"y" | b"h" | b"re" | b"S" | b"s" | b"f" | b"F" | b"f*" | b"B" | b"B*" | b"b"
             | b"b*" | b"n" | b"W" | b"W*" | b"CS" | b"cs" | b"SC" | b"SCN" | b"sc" | b"scn"
             | b"G" | b"g" | b"RG" | b"rg" | b"K" | b"k" | b"sh" | b"MP" | b"BMC" | b"EMC"
-            | b"BX" | b"EX" | b"Tc" | b"Tw" | b"Tz" | b"TL" | b"Ts" | b"Td" | b"TD" | b"Tm"
-            | b"T*" => {}
+            | b"BX" | b"EX" | b"Tc" | b"Tw" | b"Tz" | b"TL" | b"Ts" => {}
             _ => bail!(
                 "Unsupported PDF page operator {}",
                 String::from_utf8_lossy(op)
@@ -1110,6 +1457,10 @@ fn add_segment(
             encoding: Rc::clone(encoding),
             text,
             utf8_offsets,
+            tj_group: None,
+            independent_start: false,
+            direct: false,
+            anchored_after: false,
         });
     }
     Ok(())
@@ -1144,10 +1495,19 @@ impl<'a> Pattern<'a> {
     }
 
     fn spans_segments(&self, segments: &[Segment], with_space: bool) -> bool {
-        let (mut n, mut previous_space) = (0, true);
+        let (mut n, mut previous): (usize, Option<&Segment>) = (0, None);
         for s in segments {
-            let first_space = s.text.starts_with(' ');
-            if with_space && !previous_space && !first_space {
+            if s.independent_start {
+                n = 0;
+                previous = None;
+            }
+            if with_space
+                && previous.is_some_and(|before| {
+                    !(before.tj_group.is_some() && before.tj_group == s.tj_group)
+                        && !before.text.ends_with(' ')
+                        && !s.text.starts_with(' ')
+                })
+            {
                 n = self.advance(n, b' ');
                 if n == self.bytes.len() {
                     return true;
@@ -1159,7 +1519,7 @@ impl<'a> Pattern<'a> {
                     return true;
                 }
             }
-            previous_space = s.text.ends_with(' ');
+            previous = Some(s);
         }
         false
     }
@@ -1187,6 +1547,12 @@ enum TokenKind<'a> {
 impl Token<'_> {
     fn is_number(&self) -> bool {
         matches!(self.kind, TokenKind::Atom(bytes) if number(bytes))
+    }
+
+    fn is_exact_zero(&self) -> bool {
+        // Call only on numerical tokens. Floating-point parsing could round a
+        // tiny but nonzero displacement to zero.
+        matches!(self.kind, TokenKind::Atom(bytes) if bytes.iter().all(|b| matches!(b, b'+' | b'-' | b'.' | b'0')))
     }
 
     fn integer(&self) -> Result<i64> {
@@ -1473,6 +1839,150 @@ mod tests {
         doc
     }
 
+    fn target_at(
+        path: &Path,
+        page: u32,
+        stream_index: usize,
+        operand_offset: usize,
+        original: &str,
+    ) -> Result<TextTarget> {
+        let (doc, pages, document_sha256) = direct_open(path)?;
+        let content = page_content(&doc, pages[(page - 1) as usize])?.unwrap();
+        Ok(TextTarget {
+            page,
+            stream_id: content.ids[stream_index],
+            operand_offset,
+            original: original.into(),
+            document_sha256,
+        })
+    }
+
+    fn occurrence(haystack: &[u8], needle: &[u8], i: usize) -> usize {
+        haystack
+            .windows(needle.len())
+            .enumerate()
+            .filter_map(|(p, n)| (n == needle).then_some(p))
+            .nth(i)
+            .expect("test fixture contains operand")
+    }
+
+    #[test]
+    fn direct_edit_changes_one_duplicate_operand_on_one_shared_page() -> Result<()> {
+        let dir = tempdir()?;
+        let input = dir.path().join("original.pdf");
+        let output = dir.path().join("selected.pdf");
+        let content = b"1 0 0 1 72 680 Tm (Repeated value) Tj\n\
+                        1 0 0 1 72 620 Tm [(Repeated value)] TJ\n\
+                        1 0 0 1 72 560 Tm (Keep this line) Tj ET";
+        fixture(&[b"BT /F1 14 Tf\n", content], "WinAnsiEncoding").save(&input)?;
+        let original = fs::read(&input)?;
+        let selection = target_at(
+            &input,
+            2,
+            1,
+            occurrence(content, b"(Repeated value)", 1),
+            "Repeated value",
+        )?;
+        replace_text_at(&input, &output, &selection, "New (A)")?;
+        assert_eq!(fs::read(&input)?, original);
+
+        let doc = Document::load(&output)?;
+        let pages = doc.get_pages();
+        let left = doc.get_page_contents(pages[&1]);
+        let right = doc.get_page_contents(pages[&2]);
+        assert_eq!(left[0], right[0], "Unedited stream should still be shared");
+        assert_ne!(
+            left[1], right[1],
+            "Selected shared stream must become a private copy"
+        );
+        assert_eq!(doc.extract_text(&[1])?.matches("Repeated value").count(), 2);
+        let text = doc.extract_text(&[2])?;
+        assert_eq!(text.matches("Repeated value").count(), 1);
+        assert_eq!(text.matches("New (A)").count(), 1);
+        assert!(text.contains("Keep this line"));
+        assert!(replace_text_at(&input, &output, &selection, "Different").is_err());
+        assert!(replace_text_at(&input, &input, &selection, "Different").is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn direct_edit_rejects_stale_same_size_and_same_timestamp_pdf() -> Result<()> {
+        let dir = tempdir()?;
+        let input = dir.path().join("original.pdf");
+        let output = dir.path().join("no-copy.pdf");
+        let contents = b"BT /F1 12 Tf 1 0 0 1 72 650 Tm (Click this line) Tj ET\n%Tag: ABC";
+        fixture(&[contents], "StandardEncoding").save(&input)?;
+        let selection = target_at(
+            &input,
+            1,
+            0,
+            occurrence(contents, b"(Click this line)", 0),
+            "Click this line",
+        )?;
+        let previous = fs::metadata(&input)?;
+        let mut bytes = fs::read(&input)?;
+        let pos = occurrence(&bytes, b"Tag: ABC", 0);
+        bytes[pos + 7] = b'X';
+        fs::write(&input, &bytes)?;
+        File::options()
+            .write(true)
+            .open(&input)?
+            .set_times(fs::FileTimes::new().set_modified(previous.modified()?))?;
+        assert_eq!(fs::metadata(&input)?.len(), previous.len());
+        assert_eq!(fs::metadata(&input)?.modified()?, previous.modified()?);
+        let error = replace_text_at(&input, &output, &selection, "Shorter").unwrap_err();
+        assert!(
+            error.to_string().contains("changed after preview"),
+            "{error:#}"
+        );
+        assert!(!output.exists());
+        Ok(())
+    }
+
+    #[test]
+    fn direct_edit_rejects_a_repeated_physical_stream_on_one_page() -> Result<()> {
+        let dir = tempdir()?;
+        let input = dir.path().join("again.pdf");
+        let output = dir.path().join("no-copy.pdf");
+        let contents = b"BT /F1 12 Tf 1 0 0 1 72 650 Tm (One line) Tj ET\n";
+        let mut doc = fixture(&[contents], "StandardEncoding");
+        let page = doc.get_pages()[&1];
+        let stream = doc.get_page_contents(page)[0];
+        doc.get_dictionary_mut(page)?
+            .set("Contents", vec![Object::Reference(stream); 2]);
+        doc.save(&input)?;
+        let selection = target_at(
+            &input,
+            1,
+            0,
+            occurrence(contents, b"(One line)", 0),
+            "One line",
+        )?;
+        let error = replace_text_at(&input, &output, &selection, "Short").unwrap_err();
+        assert!(error.to_string().contains("more than once"), "{error:#}");
+        assert!(!output.exists());
+        Ok(())
+    }
+
+    #[test]
+    fn direct_edit_refuses_neighbor_shift_width_increase_and_ambiguous_arrays() -> Result<()> {
+        let dir = tempdir()?;
+        let input = dir.path().join("original.pdf");
+        let output = dir.path().join("no-copy.pdf");
+        for contents in [
+            b"BT /F1 12 Tf 1 0 0 1 72 650 Tm (IIII) Tj (Neighbor) Tj ET".as_slice(),
+            b"BT /F1 12 Tf 1 0 0 1 72 650 Tm (IIII) Tj ET",
+            b"BT /F1 12 Tf 1 0 0 1 72 650 Tm [(IIII) 10] TJ ET",
+        ] {
+            fixture(&[contents], "StandardEncoding").save(&input)?;
+            let selection = target_at(&input, 1, 0, occurrence(contents, b"(IIII)", 0), "IIII")?;
+            assert!(replace_text_at(&input, &output, &selection, "WWWW").is_err());
+            assert!(replace_text_at(&input, &output, &selection, "I\u{202e}").is_err());
+            assert!(!output.exists());
+        }
+        Ok(())
+    }
+
     #[test]
     fn edits_tj_and_tj_array_of_shared_stream_on_selected_page() -> Result<()> {
         let dir = tempdir()?;
@@ -1527,6 +2037,79 @@ mod tests {
             assert!(text.contains("retained"));
             assert!(!text.contains("DO_NOT_KEEP"));
         }
+        Ok(())
+    }
+
+    #[test]
+    fn replaces_literal_text_split_inside_zero_adjustment_tj_groups() -> Result<()> {
+        let dir = tempdir()?;
+        let input = dir.path().join("original.pdf");
+        let output = dir.path().join("edited.pdf");
+        let mut doc = fixture(
+            &[br"BT /F1 11 Tf 30 720 Td [(The caf) 0.00 <e920> (menu) -0 ( remains) 20 ( unchanged)] TJ T* [(caf) (\351 menu)] TJ ET"],
+            "WinAnsiEncoding",
+        );
+        doc.save(&input)?;
+        let before = fs::read(&input)?;
+        assert_eq!(replace_text(&input, &output, "café menu", "été", &[1])?, 2);
+        assert_eq!(fs::read(&input)?, before);
+
+        let doc = Document::load(output)?;
+        let pages = doc.get_pages();
+        let stream = doc.get_page_content(pages[&1])?;
+        let parsed = lopdf::content::Content::decode(&stream)?;
+        let shows: Vec<_> = parsed
+            .operations
+            .iter()
+            .filter(|o| o.operator == "TJ")
+            .collect();
+        assert_eq!(shows.len(), 2);
+        let first = shows[0].operands[0].as_array()?;
+        assert_eq!(first.len(), 3, "{first:?}");
+        assert_eq!(first[0].as_str()?, b"The \xe9t\xe9 remains");
+        assert_eq!(first[1].as_i64()?, 20);
+        assert_eq!(first[2].as_str()?, b" unchanged");
+        assert_eq!(shows[1].operands[0].as_array()?[0].as_str()?, b"\xe9t\xe9");
+        let original_page = doc.get_page_content(pages[&2])?;
+        assert!(original_page.windows(4).any(|b| b == b"caf)"));
+        Ok(())
+    }
+
+    #[test]
+    fn separately_positioned_text_does_not_block_a_real_literal_match() -> Result<()> {
+        let dir = tempdir()?;
+        let input = dir.path().join("original.pdf");
+        let output = dir.path().join("edited.pdf");
+        fixture(
+            &[b"BT /F1 11 Tf 30 720 Td (old title) Tj 0 -30 Td (old) Tj 0 -30 Td (title) Tj ET"],
+            "WinAnsiEncoding",
+        )
+        .save(&input)?;
+        assert_eq!(
+            replace_text(&input, &output, "old title", "new title", &[])?,
+            2
+        );
+        let doc = Document::load(output)?;
+        let page = doc.get_page_content(doc.get_pages()[&1])?;
+        let unchanged = b"(old) Tj 0 -30 Td (title) Tj";
+        assert!(page.windows(unchanged.len()).any(|b| b == unchanged));
+        assert!(!page.windows(9).any(|b| b == b"old title"));
+        Ok(())
+    }
+
+    #[test]
+    fn does_not_bridge_physical_content_streams_for_find_replace() -> Result<()> {
+        let dir = tempdir()?;
+        let input = dir.path().join("original.pdf");
+        let output = dir.path().join("edited.pdf");
+        fixture(
+            &[b"BT /F1 11 Tf 30 720 Td [(old ) ", b" (title)] TJ ET"],
+            "WinAnsiEncoding",
+        )
+        .save(&input)?;
+        let error = replace_text(&input, &output, "old title", "new title", &[]).unwrap_err();
+        assert!(format!("{error:#}").contains("spans separate PDF text strings"));
+        assert!(!output.exists());
         Ok(())
     }
 

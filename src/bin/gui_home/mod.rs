@@ -1,10 +1,11 @@
 use eframe::egui::{self, vec2, Color32, FontId, Frame, RichText, Stroke, StrokeKind, Ui};
 
-use super::{open_shortcut, primary, Clerk, Surface, Tool, ACCENT, ERROR, INK, MUTED};
+use super::{open_shortcut, primary, Clerk, Surface, Tool, ACCENT, ERROR, INK, LINE, MUTED};
 
 const DROP_FILL: Color32 = Color32::from_rgb(239, 245, 255);
 const DROP_HOVER: Color32 = Color32::from_rgb(228, 238, 255);
 const DROP_OUTLINE: Color32 = Color32::from_rgb(185, 205, 240);
+const QUICK_TILE_HEIGHT: f32 = 46.0;
 
 fn drop_icon(ui: &mut Ui) {
     let (tile, _) = ui.allocate_exact_size(vec2(50.0, 50.0), egui::Sense::hover());
@@ -27,23 +28,26 @@ fn drop_icon(ui: &mut Ui) {
     ));
 }
 
-fn quick_chip(ui: &mut Ui, tool: Tool, label: &str, idle: bool) -> egui::Response {
+fn quick_tile(ui: &mut Ui, tool: Tool, label: &str, idle: bool) -> egui::Response {
     let ink = if tool == Tool::Replace { ACCENT } else { INK };
     let galley = ui
         .painter()
-        .layout_no_wrap(label.to_owned(), FontId::proportional(14.0), ink);
+        .layout_no_wrap(label.to_owned(), FontId::proportional(15.0), ink);
     let sense = if idle {
         egui::Sense::click()
     } else {
         egui::Sense::hover()
     };
-    let (rect, response) = ui.allocate_exact_size(vec2(galley.size().x + 38.0, 34.0), sense);
+    let (rect, response) = ui.allocate_exact_size(
+        vec2((galley.size().x + 61.0).max(112.0), QUICK_TILE_HEIGHT),
+        sense,
+    );
     response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, idle, label));
     let active = response.hovered() || response.has_focus();
     let painter = ui.painter();
     painter.rect(
         rect,
-        7,
+        9,
         if active { DROP_FILL } else { Color32::WHITE },
         Stroke::new(
             if response.has_focus() {
@@ -51,14 +55,14 @@ fn quick_chip(ui: &mut Ui, tool: Tool, label: &str, idle: bool) -> egui::Respons
             } else {
                 1.0_f32
             },
-            if active { ACCENT } else { DROP_OUTLINE },
+            if active { ACCENT } else { LINE },
         ),
         StrokeKind::Inside,
     );
-    let badge = egui::Rect::from_min_size(rect.min + vec2(7.0, 7.0), vec2(20.0, 20.0));
-    painter.rect_filled(badge, 5, DROP_FILL);
-    let p = |x, y| badge.min + vec2(x, y);
-    let stroke = Stroke::new(1.3_f32, ACCENT);
+    let badge = egui::Rect::from_min_size(rect.min + vec2(10.0, 10.0), vec2(26.0, 26.0));
+    painter.rect_filled(badge, 7, if active { Color32::WHITE } else { DROP_FILL });
+    let p = |x: f32, y: f32| badge.min + vec2(2.0 + 1.1 * x, 2.0 + 1.1 * y);
+    let stroke = Stroke::new(1.5_f32, ACCENT);
     for &(x, y, u, v) in match tool {
         Tool::Replace => &[
             (4., 4., 12., 4.),
@@ -100,7 +104,7 @@ fn quick_chip(ui: &mut Ui, tool: Tool, label: &str, idle: bool) -> egui::Respons
         painter.line_segment([p(x, y), p(u, v)], stroke);
     }
     painter.galley(
-        egui::pos2(rect.left() + 31.0, rect.center().y - galley.size().y * 0.5),
+        egui::pos2(rect.left() + 46.0, rect.center().y - galley.size().y * 0.5),
         galley,
         ink,
     );
@@ -192,6 +196,7 @@ pub(super) fn show(app: &mut Clerk, ui: &mut Ui, idle: bool) {
     ui.add_space(3.0);
     let mut choice = None;
     ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = vec2(9.0, 8.0);
         for (tool, label, hint) in [
             (Tool::Replace, "Edit PDF", "Open a document in the editor"),
             (
@@ -207,7 +212,7 @@ pub(super) fn show(app: &mut Clerk, ui: &mut Ui, idle: bool) {
             (Tool::Ocr, "OCR", "Make a scanned PDF searchable"),
             (Tool::Optimize, "Compress", "Optimize a PDF copy"),
         ] {
-            if quick_chip(ui, tool, label, idle)
+            if quick_tile(ui, tool, label, idle)
                 .on_hover_text(hint)
                 .clicked()
             {
