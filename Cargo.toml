@@ -8,6 +8,7 @@ default-run = "the-clerk"
 default = []
 desktop = ["dep:eframe", "dep:rfd"]
 windows-setup = ["desktop", "dep:sha2", "dep:windows"]
+windows-setup-embedded = ["windows-setup"]
 
 [dependencies]
 anyhow = "1"

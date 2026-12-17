@@ -15,7 +15,7 @@ fn main() -> eframe::Result {
         }
         #[cfg(windows)]
         match the_clerk::windows_setup::verify_bundle() {
-            Ok(_) => std::process::exit(0),
+            Ok(()) => std::process::exit(0),
             Err(error) => {
                 eprintln!("Setup bundle verification failed: {error:#}");
                 std::process::exit(1);
@@ -82,17 +82,8 @@ mod launcher {
 
     #[cfg(windows)]
     fn perform_install(start_menu: bool) -> Result<Installed> {
-        let setup = std::env::current_exe().context("Could not find the setup launcher")?;
-        let payload = setup
-            .parent()
-            .context("Could not find the setup folder")?
-            .join("payload");
-        anyhow::ensure!(
-            ["the-clerk-gui.exe", "the-clerk.exe"]
-                .into_iter()
-                .all(|name| payload.join(name).is_file()),
-            "Extract the whole setup ZIP, including the payload folder, then run Setup again."
-        );
+        // The engine validates embedded files or falls back to the legacy
+        // companion layout. Do not require a payload folder in the launcher.
         // Never launch as part of install. The completion button is a separate
         // choice, and uses only the executable returned by the backend.
         let report = the_clerk::windows_setup::install(&the_clerk::windows_setup::SetupOptions {

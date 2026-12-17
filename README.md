@@ -4,23 +4,39 @@
 
 The Clerk is a local Rust PDF workbench. It has a desktop interface and a command-line entry point. Files are processed on the device; the app does not upload documents.
 
-## Windows setup
+## Install on Windows (x64)
 
-Extract `The-Clerk-Windows-x64.zip` completely, then open **The Clerk Setup.exe**. Keep the `payload` folder beside the launcher. Setup installs for the current user without admin rights and can create a Start menu shortcut. It verifies both packaged executables and retains previous app versions rather than replacing running binaries.
+1. Download and open **The Clerk Setup.exe**. It is a standalone installer: no ZIP extraction or companion folder is needed.
+2. Choose whether to add a Start menu shortcut, then select **Install**.
+3. Select **Open The Clerk** when setup finishes, or use the Start menu shortcut if you added it.
 
-The app and setup are unsigned. Use only a package you trust and compare the ZIP with its SHA-256 file when needed. Poppler, LibreOffice, OCRmyPDF and Tesseract are optional system tools and are not bundled. To build the same package on Windows x64 with Rust and MSVC Build Tools, run `./packaging/build-windows.ps1` in PowerShell.
+Setup installs for the current Windows account under `%LOCALAPPDATA%\Programs\The Clerk`. It does not need administrator access. It verifies the packaged app files and keeps earlier versions instead of replacing running executables.
 
-[Preview the setup screen](packaging/setup-preview.png) (rendered in the test workspace).
+The installer and app are unsigned, so Windows may show a warning. Only use a build from a source you trust. If `The Clerk Setup.exe.sha256` accompanies the installer, compare its checksum with the result of `Get-FileHash -Algorithm SHA256 -LiteralPath '.\The Clerk Setup.exe'` in PowerShell.
+
+**Legacy ZIP:** If you received `The-Clerk-Windows-x64.zip` instead, extract the entire ZIP, then open **The Clerk Setup.exe** from the extracted folder. Leave the `payload` folder beside it until installation finishes.
+
+[Preview the setup screen](packaging/setup-preview.png).
+
+## Optional tools
+
+The installer does not download or bundle any of these. Add them only for the features you need:
+
+- **Poppler:** Put `pdfinfo`, `pdftoppm`, and `pdftotext` on PATH for PDF previews, rendering, comparison, redaction, and text extraction.
+- **LibreOffice:** Put its program directory (which contains `soffice`) on PATH for DOCX/PPTX-to-PDF. XLSX-to-PDF uses an in-app, simplified spreadsheet layout and does not need LibreOffice.
+- **OCRmyPDF and Tesseract:** Install both, the language packs you need, and any dependencies required by your OCRmyPDF installation. Keep the commands on PATH for searchable OCR output.
 
 ## Run from source
 
-Install stable Rust. Put the Poppler tools `pdfinfo`, `pdftoppm`, and `pdftotext` on PATH for rendering and text extraction. For DOCX/PPTX-to-PDF, install LibreOffice and put its program directory (containing `soffice`) on PATH. XLSX-to-PDF uses an in-app, simplified spreadsheet layout. For OCR, install OCRmyPDF, Tesseract, the language packs you need, and the dependencies required by your OCRmyPDF installation. Keep the commands on PATH. The desktop interface uses a light theme.
+Install stable Rust. The optional tools above apply to source builds too.
 
 ```sh
 cargo run --features desktop --bin the-clerk-gui
 cargo run -- --help
 cargo test
 ```
+
+To package the installer natively on Windows x64, install Rust and MSVC Build Tools, then run `./packaging/build-windows.ps1` in PowerShell.
 
 ## Tools
 

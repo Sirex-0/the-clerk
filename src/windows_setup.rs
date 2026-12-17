@@ -1,4 +1,4 @@
-//! Per-user Windows setup engine for a companion payload bundle.
+//! Per-user Windows setup engine for embedded or companion payloads.
 //! The packaged setup executable pins both payload hashes at build time;
 //! setup never looks online for an installer or requests elevation.
 
@@ -46,7 +46,7 @@ pub use platform::{default_install_dir, install, verify_bundle};
 #[cfg(any(windows, test))]
 mod bundle {
     use std::fs::{self, File, Metadata, OpenOptions};
-    use std::io::{self, ErrorKind, Read, Seek, SeekFrom, Write};
+    use std::io::{self, ErrorKind, Read, Seek, Write};
     use std::path::{Path, PathBuf};
 
     use anyhow::{ensure, Context, Result};
@@ -54,6 +54,8 @@ mod bundle {
 
     pub(super) const GUI: &str = "the-clerk-gui.exe";
     pub(super) const CLI: &str = "the-clerk.exe";
+    const NOTICES: &str = "Third-party notices.zip";
+    const MAX_NOTICES: u64 = 128 * 1024 * 1024;
     const MAX_EXE: u64 = 512 * 1024 * 1024;
     const MAX_PE_OFFSET: u64 = 1024 * 1024;
     pub(super) type Hash = [u8; 32];
@@ -62,6 +64,7 @@ mod bundle {
     pub(super) struct Expected {
         pub gui: Hash,
         pub cli: Hash,
+        pub notices: Option<Hash>,
         pub machine: u16,
     }
 
@@ -92,6 +95,9 @@ mod bundle {
         sha.update(expected.gui);
         sha.update(expected.cli);
         sha.update(expected.machine.to_le_bytes());
+        if let Some(notices) = expected.notices {
+            sha.update(notices);
+        }
         format!("app-{}", format_hash(&sha.finalize()[..16]))
     }
 
@@ -199,21 +205,32 @@ mod bundle {
 
     fn validate_pe(file: &mut File, machine: u16, subsystem: u16) -> Result<()> {
         let size = file.metadata()?.len();
+        pe_prefix(file, size, machine, subsystem)?;
+        file.rewind()?;
+        Ok(())
+    }
+
+    fn pe_prefix(
+        reader: &mut impl Read,
+        size: u64,
+        machine: u16,
+        subsystem: u16,
+    ) -> Result<Vec<u8>> {
         ensure!(
             (256..=MAX_EXE).contains(&size),
             "Invalid Windows executable size"
         );
-        let mut dos = [0u8; 64];
-        file.read_exact(&mut dos)?;
+        let mut dos = vec![0u8; 64];
+        reader.read_exact(&mut dos)?;
         ensure!(&dos[..2] == b"MZ", "Missing Windows executable header");
         let pe_offset = u64::from(u32::from_le_bytes(dos[60..64].try_into()?));
         ensure!(
             (64..=MAX_PE_OFFSET).contains(&pe_offset) && pe_offset + 24 + 70 <= size,
             "Invalid Portable Executable header offset"
         );
-        file.seek(SeekFrom::Start(pe_offset))?;
-        let mut header = [0u8; 94];
-        file.read_exact(&mut header)?;
+        dos.resize(pe_offset as usize + 94, 0);
+        reader.read_exact(&mut dos[64..])?;
+        let header = &dos[pe_offset as usize..];
         ensure!(&header[..4] == b"PE\0\0", "Not a Portable Executable");
         let word = |offset: usize| u16::from_le_bytes([header[offset], header[offset + 1]]);
         ensure!(
@@ -238,8 +255,7 @@ mod bundle {
             word(24) == expected_magic && word(24 + 68) == subsystem,
             "Unexpected Windows executable subsystem"
         );
-        file.rewind()?;
-        Ok(())
+        Ok(dos)
     }
 
     fn verify(path: &Path, expected: Hash, machine: u16, subsystem: u16) -> Result<()> {
@@ -254,6 +270,7 @@ mod bundle {
         Ok(())
     }
 
+    #[cfg(any(test, not(feature = "windows-setup-embedded")))]
     fn copy_checked(
         src: &Path,
         out: &Path,
@@ -274,34 +291,163 @@ mod bundle {
         Ok(())
     }
 
-    fn verified_release(release: &Path, expected: Expected) -> Result<()> {
-        check_directory(release)?;
-        verify(&release.join(GUI), expected.gui, expected.machine, 2)?;
-        verify(&release.join(CLI), expected.cli, expected.machine, 3)?;
-        Ok(())
-    }
-
     pub(super) fn verify_payload(payload: &Path, expected: Expected) -> Result<()> {
         check_directory(payload)?;
         verify(&payload.join(GUI), expected.gui, expected.machine, 2)?;
         verify(&payload.join(CLI), expected.cli, expected.machine, 3)?;
+        if let Some(expected) = expected.notices {
+            let mut notices = open_regular(&payload.join(NOTICES))?;
+            ensure!(
+                hash_reader(&mut notices, MAX_NOTICES)? == expected,
+                "Third-party notices do not match this installer"
+            );
+        }
         Ok(())
     }
 
-    /// Install by atomically publishing a version-specific directory. Never
-    /// mutate an older version in place or delete files owned by the user.
+    #[cfg(any(test, not(feature = "windows-setup-embedded")))]
+    fn prepare_companions(payload: &Path, stage: Option<&Path>, expected: Expected) -> Result<()> {
+        let Some(stage) = stage else {
+            return verify_payload(payload, expected);
+        };
+        check_directory(payload)?;
+        copy_checked(
+            &payload.join(GUI),
+            &stage.join(GUI),
+            expected.gui,
+            expected.machine,
+            2,
+        )?;
+        copy_checked(
+            &payload.join(CLI),
+            &stage.join(CLI),
+            expected.cli,
+            expected.machine,
+            3,
+        )?;
+        if let Some(expected) = expected.notices {
+            let mut file = open_regular(&payload.join(NOTICES))?;
+            let mut dest = OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(stage.join(NOTICES))?;
+            ensure!(
+                transfer_and_hash(&mut file, &mut dest, MAX_NOTICES)? == expected,
+                "Third-party notices do not match this installer"
+            );
+            dest.sync_all()?;
+        }
+        Ok(())
+    }
+
+    /// Process only the three known archive members, never archive paths.
+    #[cfg(any(test, feature = "windows-setup-embedded"))]
+    pub(super) fn prepare_embedded(
+        bytes: &[u8],
+        stage: Option<&Path>,
+        expected: Expected,
+    ) -> Result<()> {
+        const MAX_BUNDLE: usize = 768 * 1024 * 1024;
+        let notices = expected
+            .notices
+            .context("Missing pinned third-party notices checksum")?;
+        ensure!(
+            bytes.len() <= MAX_BUNDLE,
+            "Embedded installation package is too large"
+        );
+        let mut zip = zip::ZipArchive::new(io::Cursor::new(bytes))
+            .context("The embedded installation package is corrupt")?;
+        ensure!(
+            zip.len() == 3,
+            "Unexpected files in the embedded installation package"
+        );
+        let mut seen = 0;
+        for index in 0..zip.len() {
+            let mut file = zip
+                .by_index(index)
+                .context("Cannot read the embedded installation package")?;
+            let (id, name, pin, subsystem, limit) = match file.name_raw() {
+                name if name == GUI.as_bytes() => (1, GUI, expected.gui, Some(2), MAX_EXE),
+                name if name == CLI.as_bytes() => (2, CLI, expected.cli, Some(3), MAX_EXE),
+                name if name == NOTICES.as_bytes() => (4, NOTICES, notices, None, MAX_NOTICES),
+                _ => anyhow::bail!("An unexpected file name is present in the embedded package"),
+            };
+            ensure!(seen & id == 0, "Duplicate file in embedded package: {name}");
+            seen |= id;
+            ensure!(
+                file.is_file()
+                    && !file.is_symlink()
+                    && !file.encrypted()
+                    && matches!(
+                        file.compression(),
+                        zip::CompressionMethod::Stored | zip::CompressionMethod::Deflated
+                    )
+                    && (4..=limit).contains(&file.size()),
+                "Invalid embedded package entry: {name}"
+            );
+            let size = file.size();
+            let prefix = match subsystem {
+                Some(subsystem) => pe_prefix(&mut file, size, expected.machine, subsystem)
+                    .with_context(|| format!("Invalid embedded executable: {name}"))?,
+                None => {
+                    let mut signature = vec![0; 4];
+                    file.read_exact(&mut signature)?;
+                    ensure!(
+                        signature == b"PK\x03\x04",
+                        "The embedded third-party notices are not a ZIP"
+                    );
+                    signature
+                }
+            };
+            let mut input = io::Cursor::new(prefix).chain(file);
+            let actual = if let Some(stage) = stage {
+                let mut out = OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(stage.join(name))?;
+                let hash = transfer_and_hash(&mut input, &mut out, size)?;
+                out.sync_all()?;
+                hash
+            } else {
+                hash_reader(&mut input, size)?
+            };
+            ensure!(actual == pin, "Embedded installer file is corrupt: {name}");
+        }
+        ensure!(
+            seen == 7,
+            "The embedded installer is missing required files"
+        );
+        Ok(())
+    }
+
+    #[cfg(any(test, not(feature = "windows-setup-embedded")))]
     pub(super) fn install_bundle(
         payload: &Path,
         dir: &Path,
         expected: Expected,
         move_directory: impl Fn(&Path, &Path) -> Result<()>,
     ) -> Result<PathBuf> {
-        check_directory(payload)?;
+        install_with(
+            dir,
+            expected,
+            |stage| prepare_companions(payload, stage, expected),
+            move_directory,
+        )
+    }
+
+    /// Publish a version-specific directory atomically. Never mutate an older
+    /// version in place or delete files owned by the user.
+    pub(super) fn install_with(
+        dir: &Path,
+        expected: Expected,
+        initialize: impl FnOnce(Option<&Path>) -> Result<()>,
+        move_directory: impl Fn(&Path, &Path) -> Result<()>,
+    ) -> Result<PathBuf> {
         make_child_dir(dir)?;
         let release = dir.join(release_name(expected));
         if metadata_if_present(&release)?.is_some() {
-            verify_payload(payload, expected)?;
-            verified_release(&release, expected).context(
+            initialize(None)?;
+            verify_payload(&release, expected).context(
                 "An existing install is incomplete or modified; no files were overwritten",
             )?;
             return Ok(release);
@@ -310,20 +456,7 @@ mod bundle {
         let staged = tempfile::Builder::new()
             .prefix(".clerk-stage-")
             .tempdir_in(dir)?;
-        copy_checked(
-            &payload.join(GUI),
-            &staged.path().join(GUI),
-            expected.gui,
-            expected.machine,
-            2,
-        )?;
-        copy_checked(
-            &payload.join(CLI),
-            &staged.path().join(CLI),
-            expected.cli,
-            expected.machine,
-            3,
-        )?;
+        initialize(Some(staged.path()))?;
         match move_directory(staged.path(), &release) {
             Ok(()) => (),
             Err(error) => {
@@ -331,12 +464,12 @@ mod bundle {
                     return Err(error).context("Cannot complete the installation");
                 }
                 // A concurrent run may have finished the same version.
-                verified_release(&release, expected)
+                verify_payload(&release, expected)
                     .context("An existing install was not overwritten")?;
                 return Ok(release);
             }
         }
-        verified_release(&release, expected)
+        verify_payload(&release, expected)
             .context("Could not verify installed application files")?;
         Ok(release)
     }
@@ -369,6 +502,7 @@ mod bundle {
             Ok(Expected {
                 gui: Sha256::digest(gui).into(),
                 cli: Sha256::digest(cli).into(),
+                notices: None,
                 machine: 0x8664,
             })
         }
@@ -378,6 +512,76 @@ mod bundle {
                 anyhow::bail!("Destination already exists");
             }
             fs::rename(src, dest)?;
+            Ok(())
+        }
+
+        fn compressed_zip(entries: &[(&str, &[u8])]) -> Result<Vec<u8>> {
+            let mut writer = zip::ZipWriter::new(io::Cursor::new(Vec::new()));
+            let options = zip::write::SimpleFileOptions::default()
+                .compression_method(zip::CompressionMethod::Deflated);
+            for &(name, bytes) in entries {
+                writer.start_file(name, options)?;
+                writer.write_all(bytes)?;
+            }
+            Ok(writer.finish()?.into_inner())
+        }
+
+        #[test]
+        fn embedded_bundle_verifies_and_installs_exact_files_and_notices() -> Result<()> {
+            let dir = tempfile::tempdir()?;
+            let gui = pe(0x8664, 2, 21);
+            let cli = pe(0x8664, 3, 23);
+            let notices = compressed_zip(&[("Read me.txt", b"Third-party notices")])?;
+            let expected = Expected {
+                gui: Sha256::digest(&gui).into(),
+                cli: Sha256::digest(&cli).into(),
+                notices: Some(Sha256::digest(&notices).into()),
+                machine: 0x8664,
+            };
+            let zip = compressed_zip(&[(GUI, &gui), (CLI, &cli), (NOTICES, &notices)])?;
+            prepare_embedded(&zip, None, expected)?;
+            assert_eq!(fs::read_dir(dir.path())?.count(), 0);
+            let root = dir.path().join("The Clerk");
+            let installed = install_with(
+                &root,
+                expected,
+                |stage| prepare_embedded(&zip, stage, expected),
+                no_replace,
+            )?;
+            assert_eq!(fs::read(installed.join(GUI))?, gui);
+            assert_eq!(fs::read(installed.join(CLI))?, cli);
+            assert_eq!(fs::read(installed.join(NOTICES))?, notices);
+            Ok(())
+        }
+
+        #[test]
+        fn embedded_bundle_rejects_tampering_and_unsafe_names_without_installing() -> Result<()> {
+            let dir = tempfile::tempdir()?;
+            let gui = pe(0x8664, 2, 21);
+            let cli = pe(0x8664, 3, 23);
+            let notices = compressed_zip(&[("Read me.txt", b"Third-party notices")])?;
+            let swapped = compressed_zip(&[("Read me.txt", b"Different notices")])?;
+            let expected = Expected {
+                gui: Sha256::digest(&gui).into(),
+                cli: Sha256::digest(&cli).into(),
+                notices: Some(Sha256::digest(&notices).into()),
+                machine: 0x8664,
+            };
+            let root = dir.path().join("The Clerk");
+            for zip in [
+                compressed_zip(&[(GUI, &gui), (CLI, &cli), (NOTICES, &swapped)])?,
+                compressed_zip(&[(GUI, &gui), (CLI, &cli), ("../../outside.zip", &notices)])?,
+            ] {
+                assert!(install_with(
+                    &root,
+                    expected,
+                    |stage| prepare_embedded(&zip, stage, expected),
+                    no_replace,
+                )
+                .is_err());
+                assert_eq!(fs::read_dir(&root)?.count(), 0);
+                assert!(!dir.path().join("outside.zip").exists());
+            }
             Ok(())
         }
 
@@ -498,16 +702,26 @@ mod platform {
             .join("The Clerk"))
     }
 
-    /// Packaging smoke check. Reads the local companion files; makes no changes.
+    #[cfg(feature = "windows-setup-embedded")]
+    static EMBEDDED: &[u8] = include_bytes!(env!("CLERK_SETUP_EMBEDDED_ZIP"));
+
+    /// Verify the bundled payload without making changes to the computer.
     pub fn verify_bundle() -> Result<()> {
-        let (payload, pinned) = locate_payload()?;
-        bundle::verify_payload(&payload, pinned)
+        let pinned = expected_payload()?;
+        #[cfg(feature = "windows-setup-embedded")]
+        {
+            bundle::prepare_embedded(EMBEDDED, None, pinned)
+        }
+        #[cfg(not(feature = "windows-setup-embedded"))]
+        {
+            verify_companions(pinned).map(|_| ())
+        }
     }
 
     pub fn install(options: &SetupOptions) -> Result<SetupReport> {
-        let (payload, pinned) = locate_payload()?;
-        bundle::verify_payload(&payload, pinned)?;
-
+        let pinned = expected_payload()?;
+        #[cfg(not(feature = "windows-setup-embedded"))]
+        let payload = verify_companions(pinned)?;
         let root = default_install_dir()?;
         let programs = root.parent().context("Missing per-user Programs folder")?;
         let local = programs
@@ -515,9 +729,16 @@ mod platform {
             .context("Missing per-user application data folder")?;
         check_dir_chain(local)?;
         bundle::make_child_dir(programs)?;
-        let release = bundle::install_bundle(&payload, &root, pinned, |from, to| {
-            move_path(from, to, false)
-        })?;
+        let commit = |from: &Path, to: &Path| move_path(from, to, false);
+        #[cfg(feature = "windows-setup-embedded")]
+        let release = bundle::install_with(
+            &root,
+            pinned,
+            |stage| bundle::prepare_embedded(EMBEDDED, stage, pinned),
+            commit,
+        )?;
+        #[cfg(not(feature = "windows-setup-embedded"))]
+        let release = bundle::install_bundle(&payload, &root, pinned, commit)?;
         let mut report = SetupReport {
             install_dir: root,
             gui_path: release.join(GUI),
@@ -561,7 +782,7 @@ mod platform {
         Ok(report)
     }
 
-    fn locate_payload() -> Result<(PathBuf, Expected)> {
+    fn expected_payload() -> Result<Expected> {
         // Known bytes in the setup binary are the trust anchor. A checksum
         // sitting beside the payload would not detect replacement of both.
         let gui = option_env!("CLERK_SETUP_GUI_SHA256")
@@ -575,19 +796,28 @@ mod platform {
             "x86" => 0x014c,
             _ => bail!("This Windows architecture is not supported by The Clerk Setup"),
         };
+        Ok(Expected {
+            gui: bundle::parse_hash(gui)?,
+            cli: bundle::parse_hash(cli)?,
+            notices: option_env!("CLERK_SETUP_NOTICES_SHA256")
+                .map(bundle::parse_hash)
+                .transpose()?,
+            machine,
+        })
+    }
+
+    #[cfg(not(feature = "windows-setup-embedded"))]
+    fn verify_companions(pinned: Expected) -> Result<PathBuf> {
         let exe = std::env::current_exe().context("Cannot locate the setup launcher")?;
         let exe_folder = exe
             .parent()
             .context("Cannot locate the setup bundle folder")?;
         check_dir_chain(exe_folder)?;
-        Ok((
-            exe_folder.join("payload"),
-            Expected {
-                gui: bundle::parse_hash(gui)?,
-                cli: bundle::parse_hash(cli)?,
-                machine,
-            },
-        ))
+        let payload = exe_folder.join("payload");
+        bundle::verify_payload(&payload, pinned).context(
+            "This companion installer needs its complete payload folder next to Setup.exe",
+        )?;
+        Ok(payload)
     }
 
     fn wide(path: &Path) -> Result<Vec<u16>> {

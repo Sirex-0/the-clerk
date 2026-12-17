@@ -1,13 +1,27 @@
-THE CLERK | WINDOWS SETUP
+THE CLERK | WINDOWS X64 SETUP
 
-1. Extract the entire ZIP, including the payload folder.
-2. Open The Clerk Setup.exe from the extracted folder.
-3. Choose whether to add a Start menu shortcut, then select Install.
+1. Open The Clerk Setup.exe directly. No extraction is needed for the
+   standalone installer.
+2. Choose whether to add a Start menu shortcut, then select Install.
+3. When setup finishes, select Open The Clerk. You can also use the Start
+   menu shortcut if you added it.
 
-Setup installs The Clerk for the current account and does not need
-administrator access. It never changes your PDFs or images. The
-package is unsigned; only run a build obtained from a source you trust.
+Setup installs for the current Windows account under
+%LOCALAPPDATA%\Programs\The Clerk. No administrator access is needed.
+The installer and app are unsigned. Only run a build from a source you
+trust, and compare its SHA-256 checksum if one is supplied.
 
-PDF page tools, encryption, and image tools run locally. Some other
-features require Poppler, LibreOffice or OCRmyPDF and Tesseract to be
-installed separately. The project README explains which tools use them.
+LEGACY ZIP
+If you received The-Clerk-Windows-x64.zip instead, extract the entire
+archive, then open The Clerk Setup.exe from the extracted folder.
+Leave the payload folder beside it until installation finishes.
+
+OPTIONAL TOOLS
+The Clerk does not download or bundle these tools:
+- Poppler (pdfinfo, pdftoppm, pdftotext) for PDF previews, rendering,
+  visual comparison, redaction and text extraction.
+- LibreOffice (soffice) for Word and PowerPoint to PDF conversion.
+- OCRmyPDF, Tesseract and its language packs for searchable PDF output.
+
+Install the tools you need separately and make them available on PATH.
+Your PDFs and images are processed locally. Setup does not change them.
