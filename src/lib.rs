@@ -5,16 +5,19 @@ use anyhow::{bail, Context, Result};
 
 pub mod advanced;
 pub mod background;
+pub mod batch;
 pub mod compare;
 pub mod edit;
 pub mod html;
 pub mod image_tools;
 pub mod images;
+pub mod ocr;
 pub mod office;
 pub mod optimize;
 pub mod redact;
 pub mod security;
 pub mod text_edit;
+pub mod thumbnails;
 
 const HELP: &str = "The Clerk — local PDF tools
   optimize IN.pdf OUT.pdf
@@ -39,7 +42,9 @@ const HELP: &str = "The Clerk — local PDF tools
   resize-image IN OUT WIDTH HEIGHT [fit|stretch]
   convert-image IN OUT jpg|png|webp|bmp
   compress-image IN OUT MAX_KB [resize]
-  remove-background IN OUT.png [TOLERANCE] [COLOR]";
+  remove-background IN OUT.png [TOLERANCE] [COLOR]
+  ocr IN.pdf OUT.pdf [LANGUAGES] [DPI] [deskew]
+  image-preset IN OUT photo50|image20";
 
 pub fn run(args: &[String]) -> Result<()> {
     let words: Vec<&str> = args.iter().map(String::as_str).collect();
@@ -203,6 +208,35 @@ pub fn run(args: &[String]) -> Result<()> {
                 _ => bail!("Expected a tolerance and optional #RRGGBB background color"),
             };
             background::remove_background(Path::new(input), Path::new(output), color, tolerance)?;
+        }
+        ["image-preset", input, output, preset] => {
+            image_tools::compress_preset(
+                Path::new(input),
+                Path::new(output),
+                image_tools::Preset::from_name(preset)?,
+            )?;
+        }
+        ["ocr", input, output, extras @ ..] => {
+            let mut options = ocr::OcrOptions::default();
+            match extras {
+                [] => {}
+                [languages] => options.languages = (*languages).to_owned(),
+                [languages, dpi] => {
+                    options.languages = (*languages).to_owned();
+                    options.dpi = dpi.parse().context("Invalid OCR DPI")?;
+                }
+                [languages, dpi, "deskew"] => {
+                    options.languages = (*languages).to_owned();
+                    options.dpi = dpi.parse().context("Invalid OCR DPI")?;
+                    options.deskew = true;
+                }
+                _ => bail!("Expected OCR languages, DPI, then optional deskew"),
+            }
+            let report = ocr::searchable_pdf(Path::new(input), Path::new(output), &options)?;
+            println!(
+                "Pages: {} total, {} recognized, {} already searchable, {} without recognized text.",
+                report.total_pages, report.recognized_pages, report.skipped_text_pages, report.empty_pages
+            );
         }
         _ => bail!("Invalid command or arguments.\n{HELP}"),
     }

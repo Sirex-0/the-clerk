@@ -17,6 +17,9 @@ use eframe::egui::{
 };
 use rfd::FileDialog;
 
+mod gui_batch;
+mod gui_organizer;
+
 const INK: Color32 = Color32::from_rgb(32, 39, 53);
 const MUTED: Color32 = Color32::from_rgb(83, 96, 115);
 const ACCENT: Color32 = Color32::from_rgb(25, 61, 115);
@@ -72,6 +75,9 @@ enum Tool {
     ConvertImage,
     CompressImage,
     RemoveBackground,
+    Ocr,
+    ImagePreset,
+    Batch,
 }
 
 const GROUPS: &[(&str, &[Tool])] = &[
@@ -86,6 +92,7 @@ const GROUPS: &[(&str, &[Tool])] = &[
             Tool::Number,
             Tool::Watermark,
             Tool::Replace,
+            Tool::Ocr,
         ],
     ),
     (
@@ -113,8 +120,10 @@ const GROUPS: &[(&str, &[Tool])] = &[
             Tool::ConvertImage,
             Tool::CompressImage,
             Tool::RemoveBackground,
+            Tool::ImagePreset,
         ],
     ),
+    ("WORKFLOWS", &[Tool::Batch]),
 ];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -155,13 +164,42 @@ impl ImageFileType {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SizePreset {
+    Photo50,
+    Image20,
+}
+
+impl SizePreset {
+    fn argument(self) -> &'static str {
+        match self {
+            Self::Photo50 => "photo50",
+            Self::Image20 => "image20",
+        }
+    }
+
+    fn extension(self) -> &'static str {
+        match self {
+            Self::Photo50 => "jpg",
+            Self::Image20 => "webp",
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Photo50 => "Photo under 50 KB",
+            Self::Image20 => "Image under 20 KB",
+        }
+    }
+}
+
 impl Tool {
     /// Name, CLI verb, guidance for the selected tool.
     fn details(self) -> (&'static str, &'static str, &'static str) {
         match self {
             Self::Optimize => ("Optimize PDF", "optimize", "Keep the original image quality. Already compressed files may not get smaller."),
             Self::Merge => ("Merge PDFs", "merge", "Combine two or more PDFs in the order shown below."),
-            Self::Select => ("Organize pages", "select-pages", "Extract or reorder pages. Omit any pages you want to remove from the new copy."),
+            Self::Select => ("Organize pages", "select-pages", "Reorder or remove pages in a new copy. Document-level bookmarks and attachments are not carried over."),
             Self::Rotate => ("Rotate pages", "rotate", "Choose a clockwise rotation for the entire PDF or just selected pages."),
             Self::Crop => ("Crop pages", "crop", "Trim the visible area by setting how much to remove from each edge. Cropping does not remove hidden content."),
             Self::Number => ("Page numbers", "number-pages", "Put a page number at the bottom center of each selected page."),
@@ -184,6 +222,9 @@ impl Tool {
             Self::ConvertImage => ("Convert image", "convert-image", "Save a copy in JPEG, PNG, WebP or BMP. Converting may remove metadata."),
             Self::CompressImage => ("Compress image", "compress-image", "Set an upper limit for the file size. If the limit can't be met, no file is written."),
             Self::RemoveBackground => ("Remove background", "remove-background", "Make a plain, edge-connected JPEG or PNG background transparent. Best for solid colors, not complex scenes."),
+            Self::Ocr => ("Searchable PDF (OCR)", "ocr", "Recognize text on scanned pages with local OCRmyPDF and Tesseract. Pages with existing text are skipped."),
+            Self::ImagePreset => ("Size presets", "image-preset", "Save a copy below a common upload limit. The tool may shrink the dimensions to meet it."),
+            Self::Batch => ("Batch processing", "batch", "Apply the same tool to several files, with per-file progress and cancellation."),
         }
     }
 
@@ -193,10 +234,11 @@ impl Tool {
             Self::FromOffice => ("Office document", &["docx", "pptx", "xlsx"]),
             Self::FromHtml => ("HTML file", &["html", "htm"]),
             Self::Merge | Self::Compare => ("PDF files", &["pdf"]),
-            Self::ResizeImage | Self::ConvertImage | Self::CompressImage => {
+            Self::ResizeImage | Self::ConvertImage | Self::CompressImage | Self::ImagePreset => {
                 ("image file", &["jpg", "jpeg", "png", "webp", "bmp"])
             }
             Self::RemoveBackground => ("image file", &["jpg", "jpeg", "png"]),
+            Self::Batch => ("files", &[]),
             _ => ("PDF file", &["pdf"]),
         }
     }
@@ -262,6 +304,14 @@ impl Tool {
             Self::ConvertImage => "-converted",
             Self::CompressImage => "-compressed",
             Self::RemoveBackground => "-transparent",
+            Self::Ocr => "-searchable",
+            Self::ImagePreset => {
+                if extension == "jpg" {
+                    "-photo50"
+                } else {
+                    "-image20"
+                }
+            }
             Self::Jpg => return first.with_file_name(format!("{stem}-pages")),
             _ => "",
         };
@@ -293,6 +343,10 @@ struct Job {
     compress_resize: bool,
     background_tolerance: u8,
     background_color: String,
+    ocr_language: String,
+    ocr_dpi: u32,
+    ocr_deskew: bool,
+    size_preset: SizePreset,
 }
 
 impl Default for Job {
@@ -321,6 +375,10 @@ impl Default for Job {
             compress_resize: false,
             background_tolerance: the_clerk::background::DEFAULT_TOLERANCE,
             background_color: String::new(),
+            ocr_language: "eng".into(),
+            ocr_dpi: 300,
+            ocr_deskew: false,
+            size_preset: SizePreset::Photo50,
         }
     }
 }
@@ -361,6 +419,9 @@ impl Job {
     }
 
     fn output_type(&self) -> &'static str {
+        if self.tool == Tool::ImagePreset {
+            return self.size_preset.extension();
+        }
         if matches!(
             self.tool,
             Tool::ResizeImage | Tool::ConvertImage | Tool::CompressImage
@@ -582,6 +643,19 @@ impl Job {
                     args.push(color.to_owned());
                 }
             }
+            Tool::Ocr => {
+                ensure!(
+                    !self.ocr_language.trim().is_empty(),
+                    "Enter an installed OCR language code."
+                );
+                args.push(self.ocr_language.trim().to_owned());
+                args.push(self.ocr_dpi.to_string());
+                if self.ocr_deskew {
+                    args.push("deskew".into());
+                }
+            }
+            Tool::ImagePreset => args.push(self.size_preset.argument().into()),
+            Tool::Batch => bail!("Use the batch queue."),
             Tool::Select => {
                 ensure!(
                     !self.pages.trim().is_empty(),
@@ -606,21 +680,69 @@ enum ToolRail {
 }
 
 #[derive(Default)]
+struct JobSuccess {
+    note: Option<String>,
+}
+
+#[derive(Default)]
 struct Clerk {
     job: Job,
-    worker: Option<Receiver<Result<()>>>,
-    status: Option<Result<()>>,
+    worker: Option<Receiver<Result<JobSuccess>>>,
+    status: Option<Result<JobSuccess>>,
     close_when_done: bool,
     tool_rail: ToolRail,
     logo: Option<egui::TextureHandle>,
+    organizer: gui_organizer::Organizer,
+    batch: gui_batch::BatchPanel,
+    batch_close: bool,
+    drop_notice: Option<String>,
 }
 
 impl Clerk {
+    fn choose_tool(&mut self, tool: Tool) {
+        self.job.switch(tool);
+        self.organizer.reset();
+        self.tool_rail = ToolRail::FollowTool;
+        self.status = None;
+        self.drop_notice = None;
+    }
+
     fn add_files(&mut self, files: Vec<PathBuf>) {
-        self.status = self.job.add(files).err().map(Err);
+        let result = self.job.add(files);
+        if result.is_ok() && self.job.tool == Tool::Select {
+            self.organizer.reset();
+        }
+        self.status = result.err().map(Err);
+    }
+
+    fn drop_files(&mut self, files: Vec<PathBuf>) {
+        let previous = self.job.tool;
+        match route_drop(previous, &files) {
+            Ok(tool) => {
+                if tool != previous {
+                    self.choose_tool(tool);
+                    self.drop_notice = Some(format!(
+                        "Opened {} for these files. Nothing runs until you start it.",
+                        tool.details().0
+                    ));
+                } else {
+                    self.drop_notice = None;
+                }
+                if tool == Tool::Batch {
+                    self.batch.queue_files(files);
+                } else {
+                    self.add_files(files);
+                }
+            }
+            Err(error) => self.status = Some(Err(error)),
+        }
     }
 
     fn browse(&mut self) {
+        if self.job.tool == Tool::Batch {
+            self.batch.browse();
+            return;
+        }
         let (name, exts) = self.job.tool.input();
         let dialog = FileDialog::new().add_filter(name, exts);
         if self.job.tool.multiple() {
@@ -675,7 +797,7 @@ impl Clerk {
     }
 
     fn start(&mut self, ctx: &egui::Context) -> Result<()> {
-        let run: Box<dyn FnOnce() -> Result<()> + Send> = match self.job.tool {
+        let run: Box<dyn FnOnce() -> Result<JobSuccess> + Send> = match self.job.tool {
             tool @ (Tool::Protect | Tool::Unlock) => {
                 self.job.validate_paths()?;
                 ensure!(
@@ -697,7 +819,7 @@ impl Clerk {
                 let password = Secret::take(&mut self.job.password);
                 let owner = Secret::take(&mut self.job.owner_password);
                 Box::new(move || {
-                    if tool == Tool::Protect {
+                    let result = if tool == Tool::Protect {
                         the_clerk::security::protect(
                             &input,
                             &output,
@@ -706,12 +828,60 @@ impl Clerk {
                         )
                     } else {
                         the_clerk::security::unlock(&input, &output, password.value())
+                    };
+                    result.map(|()| JobSuccess::default())
+                })
+            }
+            Tool::Ocr => {
+                self.job.validate_paths()?;
+                let input = PathBuf::from(&self.job.inputs[0]);
+                let output = PathBuf::from(&self.job.output);
+                let options = the_clerk::ocr::OcrOptions {
+                    languages: self.job.ocr_language.trim().to_owned(),
+                    dpi: self.job.ocr_dpi,
+                    deskew: self.job.ocr_deskew,
+                };
+                Box::new(move || {
+                    let report = the_clerk::ocr::searchable_pdf(&input, &output, &options)?;
+                    let mut note = format!(
+                        "{} pages: {} newly searchable, {} already searchable.",
+                        report.total_pages, report.recognized_pages, report.skipped_text_pages
+                    );
+                    if !report.pages_without_text.is_empty() {
+                        let pages = report
+                            .pages_without_text
+                            .iter()
+                            .take(8)
+                            .map(usize::to_string)
+                            .collect::<Vec<_>>()
+                            .join(", ");
+                        note.push_str(&format!(" No text found on: {pages}"));
+                        if report.pages_without_text.len() > 8 {
+                            note.push_str(&format!(
+                                " and {} more",
+                                report.pages_without_text.len() - 8
+                            ));
+                        }
+                        note.push('.');
                     }
+                    note.push_str(" Review the recognized text for accuracy.");
+                    Ok(JobSuccess { note: Some(note) })
+                })
+            }
+            Tool::Select => {
+                let args = self.job.args()?;
+                let source = PathBuf::from(&self.job.inputs[0]);
+                let stamp = self.organizer.source_stamp(&source);
+                Box::new(move || {
+                    if let Some(stamp) = stamp {
+                        stamp.verify(&source)?;
+                    }
+                    the_clerk::run(&args).map(|()| JobSuccess::default())
                 })
             }
             _ => {
                 let args = self.job.args()?;
-                Box::new(move || the_clerk::run(&args))
+                Box::new(move || the_clerk::run(&args).map(|()| JobSuccess::default()))
             }
         };
         let (tx, rx) = mpsc::channel();
@@ -744,7 +914,7 @@ impl Clerk {
             }
         }
         self.worker = None;
-        if self.close_when_done && matches!(self.status, Some(Ok(()))) {
+        if self.close_when_done && matches!(self.status, Some(Ok(_))) {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
         self.close_when_done = false;
@@ -821,9 +991,7 @@ impl Clerk {
                     );
                 }
                 if response.clicked() && !active {
-                    self.job.switch(tool);
-                    self.tool_rail = ToolRail::FollowTool;
-                    self.status = None;
+                    self.choose_tool(tool);
                 }
             }
         }
@@ -880,6 +1048,7 @@ impl Clerk {
                                         | Tool::ConvertImage
                                         | Tool::CompressImage
                                         | Tool::RemoveBackground
+                                        | Tool::ImagePreset
                                 ) {
                                     "n"
                                 } else {
@@ -966,6 +1135,7 @@ impl Clerk {
                 self.job.output.clear();
                 self.job.pages.clear();
                 self.job.clear_passwords();
+                self.organizer.reset();
             }
             self.status = None;
         } else if let Some((a, b)) = swap {
@@ -976,6 +1146,90 @@ impl Clerk {
 
     fn options(&mut self, ui: &mut Ui) {
         let job = &mut self.job;
+        if job.tool == Tool::Ocr {
+            ui.add_space(12.0);
+            ui.label("OCR language");
+            if ui
+                .add(
+                    TextEdit::singleline(&mut job.ocr_language)
+                        .hint_text("eng")
+                        .desired_width(145.0)
+                        .margin(8),
+                )
+                .changed()
+            {
+                self.status = None;
+            }
+            ui.label(
+                RichText::new("Use installed Tesseract codes, for example eng or eng+hin.")
+                    .small()
+                    .color(MUTED),
+            );
+            ui.horizontal(|ui| {
+                ui.label("Minimum OCR resolution");
+                if ui
+                    .add(
+                        egui::DragValue::new(&mut job.ocr_dpi)
+                            .range(200..=600)
+                            .suffix(" DPI"),
+                    )
+                    .changed()
+                {
+                    self.status = None;
+                }
+            });
+            if ui
+                .checkbox(&mut job.ocr_deskew, "Straighten tilted scans")
+                .changed()
+            {
+                self.status = None;
+            }
+            ui.label(
+                RichText::new(
+                    "Straightening can rerender scanned pages. Proofread the recognized text.",
+                )
+                .small()
+                .color(MUTED),
+            );
+        }
+        if job.tool == Tool::ImagePreset {
+            ui.add_space(12.0);
+            ui.label("Upload limit");
+            for preset in [SizePreset::Photo50, SizePreset::Image20] {
+                if ui
+                    .selectable_value(&mut job.size_preset, preset, preset.label())
+                    .changed()
+                {
+                    if !job.output.is_empty() {
+                        let path = Path::new(&job.output);
+                        let stem = path
+                            .file_stem()
+                            .and_then(|part| part.to_str())
+                            .unwrap_or("Image");
+                        let stem = stem
+                            .strip_suffix("-photo50")
+                            .or_else(|| stem.strip_suffix("-image20"))
+                            .unwrap_or(stem);
+                        job.output = path
+                            .with_file_name(format!(
+                                "{stem}-{}.{}",
+                                preset.argument(),
+                                preset.extension()
+                            ))
+                            .to_string_lossy()
+                            .into_owned();
+                    }
+                    self.status = None;
+                }
+            }
+            let hint = match job.size_preset {
+                SizePreset::Photo50 => {
+                    "JPEG, at most 49,999 bytes. Transparent areas become white."
+                }
+                SizePreset::Image20 => "WebP, at most 19,999 bytes. Preserves transparency.",
+            };
+            ui.label(RichText::new(hint).small().color(MUTED));
+        }
         if job.tool == Tool::ResizeImage {
             ui.add_space(12.0);
             ui.horizontal(|ui| {
@@ -1313,7 +1567,9 @@ impl Clerk {
                     .color(MUTED),
             );
         }
-        if job.tool.has_page_selection() {
+        if job.tool.has_page_selection()
+            && (job.tool != Tool::Select || job.inputs.is_empty() || self.organizer.manual())
+        {
             ui.add_space(8.0);
             let hint = if job.tool == Tool::Select {
                 "In the order to keep, e.g. 3,1,2"
@@ -1346,6 +1602,9 @@ impl Clerk {
         let (name, _, help) = self.job.tool.details();
         ui.label(RichText::new(name).size(26.0).strong().color(INK));
         ui.label(RichText::new(help).size(14.0).color(MUTED));
+        if let Some(notice) = &self.drop_notice {
+            ui.label(RichText::new(notice).small().color(ACCENT));
+        }
         ui.add_space(17.0);
         Frame::new()
             .fill(SHEET)
@@ -1383,6 +1642,16 @@ impl Clerk {
                 });
                 ui.add_space(7.0);
                 self.input_list(ui);
+                if self.job.tool == Tool::Select {
+                    if let Some(source) = self.job.inputs.first() {
+                        if self
+                            .organizer
+                            .show(ui, Path::new(source), &mut self.job.pages)
+                        {
+                            self.status = None;
+                        }
+                    }
+                }
                 self.options(ui);
                 ui.add_space(13.0);
                 ui.separator();
@@ -1440,6 +1709,10 @@ impl Clerk {
                 });
             ui.add_space(4.0);
         }
+        if let Some(Ok(JobSuccess { note: Some(note) })) = &self.status {
+            ui.label(RichText::new(note).small().color(MUTED));
+            ui.add_space(4.0);
+        }
         let job = &self.job;
         let action = match job.tool {
             Tool::Optimize => "Optimize PDF",
@@ -1458,6 +1731,9 @@ impl Clerk {
             Tool::ConvertImage => "Convert image",
             Tool::CompressImage => "Compress copy",
             Tool::RemoveBackground => "Save PNG",
+            Tool::Ocr => "Make searchable",
+            Tool::ImagePreset => "Save under limit",
+            Tool::Batch => return,
             Tool::FromJpg | Tool::FromOffice | Tool::FromHtml => "Create PDF",
             Tool::Jpg => "Export JPGs",
             Tool::Word => "Export DOCX",
@@ -1470,7 +1746,7 @@ impl Clerk {
         } else if job.tool == Tool::Merge && job.inputs.len() < 2 {
             Some("Add another PDF to merge.")
         } else if job.tool == Tool::Select && job.pages.trim().is_empty() {
-            Some("List the pages to keep.")
+            Some("Select or enter the pages to keep.")
         } else if job.tool == Tool::Crop && job.margins.iter().all(|margin| *margin == 0.0) {
             Some("Set a margin for at least one edge.")
         } else if job.tool == Tool::Watermark && job.watermark.trim().is_empty() {
@@ -1491,6 +1767,8 @@ impl Clerk {
             Some("Enter the name to stamp.")
         } else if job.tool == Tool::Signature && job.signature.trim().chars().count() > 64 {
             Some("Keep the name to 64 characters.")
+        } else if job.tool == Tool::Ocr && job.ocr_language.trim().is_empty() {
+            Some("Enter an installed OCR language code.")
         } else if job.output.trim().is_empty() {
             Some("Choose a destination.")
         } else {
@@ -1503,7 +1781,7 @@ impl Clerk {
                 vec2(available, 38.0),
                 Layout::left_to_right(Align::Center),
                 |ui| {
-                    if let Some(Ok(())) = self.status {
+                    if matches!(self.status, Some(Ok(_))) {
                         ui.label(RichText::new("Saved").strong().color(ACCENT));
                         if ui.button("Copy path").on_hover_text(&job.output).clicked() {
                             ui.ctx().copy_text(job.output.clone());
@@ -1539,7 +1817,13 @@ impl Clerk {
 
     fn show(&mut self, ctx: &egui::Context) {
         self.poll(ctx);
-        let idle = self.worker.is_none();
+        self.batch.poll_events();
+        let idle = self.worker.is_none() && !self.batch.is_running();
+        if self.batch.is_running() && ctx.input(|i| i.viewport().close_requested()) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.batch.request_cancel();
+            self.batch_close = true;
+        }
         let mut run_key = false;
         if idle {
             let files = ctx.input(|i| i.raw.dropped_files.clone());
@@ -1549,7 +1833,7 @@ impl Clerk {
                     .map(|f| f.path)
                     .collect::<Option<Vec<_>>>()
                 {
-                    self.add_files(paths);
+                    self.drop_files(paths);
                 } else {
                     self.status = Some(Err(anyhow::anyhow!(
                         "Drop local files or use the file picker."
@@ -1559,7 +1843,8 @@ impl Clerk {
             if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::O)) {
                 self.browse();
             }
-            run_key = ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Enter));
+            run_key = self.job.tool != Tool::Batch
+                && ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Enter));
         }
         egui::SidePanel::left("tools")
             .exact_width(211.0)
@@ -1577,15 +1862,17 @@ impl Clerk {
                         ui.add_enabled_ui(idle, |ui| self.navigation(ui));
                     });
             });
-        egui::TopBottomPanel::bottom("actions")
-            .min_height(68.0)
-            .resizable(false)
-            .frame(
-                Frame::new()
-                    .fill(SHEET)
-                    .inner_margin(egui::Margin::symmetric(28, 14)),
-            )
-            .show(ctx, |ui| self.actions(ui, run_key));
+        if self.job.tool != Tool::Batch {
+            egui::TopBottomPanel::bottom("actions")
+                .min_height(68.0)
+                .resizable(false)
+                .frame(
+                    Frame::new()
+                        .fill(SHEET)
+                        .inner_margin(egui::Margin::symmetric(28, 14)),
+                )
+                .show(ctx, |ui| self.actions(ui, run_key));
+        }
         egui::CentralPanel::default()
             .frame(
                 Frame::new()
@@ -1594,10 +1881,98 @@ impl Clerk {
             )
             .show(ctx, |ui| {
                 ScrollArea::vertical().id_salt("workspace").show(ui, |ui| {
-                    ui.add_enabled_ui(self.worker.is_none(), |ui| self.workspace(ui));
+                    if self.job.tool == Tool::Batch {
+                        if let Some(notice) = &self.drop_notice {
+                            ui.label(RichText::new(notice).small().color(ACCENT));
+                        }
+                        self.batch.show(ui, ctx);
+                    } else {
+                        ui.add_enabled_ui(self.worker.is_none(), |ui| self.workspace(ui));
+                    }
                 });
             });
+        if self.batch_close && !self.batch.is_running() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            self.batch_close = false;
+        }
+        if ctx.input(|i| !i.raw.hovered_files.is_empty()) {
+            let painter = ctx.layer_painter(egui::LayerId::new(
+                egui::Order::Foreground,
+                egui::Id::new("clerk-drop"),
+            ));
+            let viewport = ctx.screen_rect();
+            painter.rect_stroke(
+                viewport.shrink(2.0),
+                6,
+                Stroke::new(2.0_f32, ACCENT),
+                egui::StrokeKind::Inside,
+            );
+            let text = if idle {
+                "Drop files anywhere to open a tool"
+            } else {
+                "Wait for the current job to finish"
+            };
+            let text = painter.layout_no_wrap(
+                text.to_owned(),
+                egui::FontId::proportional(15.0),
+                Color32::WHITE,
+            );
+            let banner = egui::Rect::from_center_size(
+                viewport.center_top() + vec2(0.0, 28.0),
+                text.size() + vec2(32.0, 16.0),
+            );
+            painter.rect_filled(banner, 7, ACCENT);
+            painter.galley(banner.center() - text.size() * 0.5, text, Color32::WHITE);
+        }
     }
+}
+
+fn route_drop(current: Tool, files: &[PathBuf]) -> Result<Tool> {
+    ensure!(!files.is_empty(), "Drop at least one file.");
+    if current == Tool::Batch {
+        return Ok(current);
+    }
+    let recognized = |path: &Path| {
+        [
+            Tool::Optimize,
+            Tool::ResizeImage,
+            Tool::FromOffice,
+            Tool::FromHtml,
+        ]
+        .into_iter()
+        .any(|tool| tool.accepts(path))
+    };
+    ensure!(
+        files.iter().all(|path| path.is_dir() || recognized(path)),
+        "Use PDF, a supported image, DOCX, PPTX, XLSX or HTML files."
+    );
+    if files.iter().any(|path| path.is_dir()) {
+        return Ok(Tool::Batch);
+    }
+    let keep = (files.len() == 1 || current.multiple())
+        && (current != Tool::Compare || files.len() <= 2)
+        && files.iter().all(|path| current.accepts(path));
+    if keep {
+        return Ok(current);
+    }
+    if files.len() > 1 {
+        if files.iter().all(|path| Tool::Merge.accepts(path)) {
+            return Ok(Tool::Merge);
+        }
+        if files.iter().all(|path| Tool::FromJpg.accepts(path)) {
+            return Ok(Tool::FromJpg);
+        }
+        return Ok(Tool::Batch);
+    }
+    [
+        Tool::Optimize,
+        Tool::ResizeImage,
+        Tool::FromOffice,
+        Tool::FromHtml,
+    ]
+    .into_iter()
+    .find(|tool| tool.accepts(&files[0]))
+    .context("No matching tool for that file.")
 }
 
 fn open_shortcut() -> &'static str {
@@ -1705,6 +2080,120 @@ fn main() -> eframe::Result {
 mod tests {
     use super::*;
     use egui::{Event, Modifiers, RawInput};
+
+    #[test]
+    fn drops_choose_compatible_tools_and_leave_jobs_unstarted() -> Result<()> {
+        let mut app = Clerk::default();
+        let ctx = egui::Context::default();
+        configure(&ctx);
+        let _ = ctx.run(
+            RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    vec2(900.0, 660.0),
+                )),
+                dropped_files: vec![egui::DroppedFile {
+                    path: Some("studio.webp".into()),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            },
+            |ctx| app.show(ctx),
+        );
+        assert!(app.job.tool == Tool::ResizeImage);
+        assert_eq!(app.job.inputs, ["studio.webp"]);
+        assert!(app.worker.is_none());
+        assert!(app
+            .drop_notice
+            .as_deref()
+            .is_some_and(|text| text.contains("Resize image")));
+        assert!(route_drop(Tool::Compare, &["A.pdf".into(), "B.pdf".into()])? == Tool::Compare);
+        assert!(route_drop(Tool::Optimize, &["A.pdf".into(), "B.pdf".into()])? == Tool::Merge);
+        assert!(route_drop(Tool::Ocr, &["scan.pdf".into()])? == Tool::Ocr);
+        assert!(route_drop(Tool::Optimize, &["A.pdf".into(), "B.png".into()])? == Tool::Batch);
+        assert!(route_drop(Tool::Optimize, &["notes.txt".into()]).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn presets_and_ocr_have_the_expected_option_order() -> Result<()> {
+        let mut job = Job::default();
+        job.switch(Tool::ImagePreset);
+        job.add(vec!["Source.png".into()])?;
+        assert_eq!(
+            job.args()?,
+            [
+                "image-preset",
+                "Source.png",
+                "Source-photo50.jpg",
+                "photo50"
+            ]
+        );
+        job.size_preset = SizePreset::Image20;
+        job.refresh_output();
+        assert_eq!(
+            job.args()?,
+            [
+                "image-preset",
+                "Source.png",
+                "Source-image20.webp",
+                "image20"
+            ]
+        );
+        job.switch(Tool::Ocr);
+        job.add(vec!["Scan.pdf".into()])?;
+        job.ocr_deskew = true;
+        assert_eq!(
+            job.args()?,
+            [
+                "ocr",
+                "Scan.pdf",
+                "Scan-searchable.pdf",
+                "eng",
+                "300",
+                "deskew"
+            ]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn ocr_worker_reports_existing_searchable_pages() -> Result<()> {
+        for binary in ["pdfinfo", "pdftotext"] {
+            if std::process::Command::new(binary)
+                .arg("-v")
+                .output()
+                .is_err()
+            {
+                eprintln!("Skipping OCR worker test: {binary} unavailable.");
+                return Ok(());
+            }
+        }
+        let dir = tempfile::tempdir()?;
+        let html = dir.path().join("sample.html");
+        let source = dir.path().join("sample.pdf");
+        std::fs::write(&html, "<p>This page is already searchable.</p>")?;
+        the_clerk::html::html_to_pdf(&html, &source)?;
+        let original = std::fs::read(&source)?;
+        let mut app = Clerk::default();
+        app.choose_tool(Tool::Ocr);
+        app.job.add(vec![source.clone()])?;
+        app.start(&egui::Context::default())?;
+        let result = app
+            .worker
+            .take()
+            .context("OCR worker was not queued")?
+            .recv_timeout(Duration::from_secs(15))??;
+        assert!(result
+            .note
+            .is_some_and(|note| note.contains("0 newly searchable, 1 already searchable")));
+        assert_eq!(std::fs::read(&source)?, original);
+        assert_eq!(
+            std::fs::read(dir.path().join("sample-searchable.pdf"))?,
+            original
+        );
+        Ok(())
+    }
 
     #[test]
     fn image_formats_and_options_reach_the_cli() {
@@ -2232,7 +2721,7 @@ mod tests {
         let input = RawInput {
             screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
             dropped_files: vec![egui::DroppedFile {
-                path: Some("not_a_pdf.jpg".into()),
+                path: Some("unsupported.txt".into()),
                 ..Default::default()
             }],
             ..Default::default()

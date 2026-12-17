@@ -6,7 +6,7 @@ The Clerk is a local Rust PDF workbench. It has a desktop interface and a comman
 
 ## Run
 
-Install stable Rust. Put the Poppler tools `pdfinfo`, `pdftoppm`, and `pdftotext` on PATH for rendering and text extraction. For DOCX/PPTX-to-PDF, install LibreOffice and put its program directory (containing `soffice`) on PATH. XLSX-to-PDF uses an in-app, simplified spreadsheet layout. The desktop interface uses a light theme.
+Install stable Rust. Put the Poppler tools `pdfinfo`, `pdftoppm`, and `pdftotext` on PATH for rendering and text extraction. For DOCX/PPTX-to-PDF, install LibreOffice and put its program directory (containing `soffice`) on PATH. XLSX-to-PDF uses an in-app, simplified spreadsheet layout. For OCR, install OCRmyPDF, Tesseract, the language packs you need, and the dependencies required by your OCRmyPDF installation. Keep the commands on PATH. The desktop interface uses a light theme.
 
 ```sh
 cargo run --features desktop --bin the-clerk-gui
@@ -38,14 +38,25 @@ cargo test
 | Convert images | Still JPEG, PNG, WebP or BMP; JPEG output uses a white background for transparency |
 | Compress images | Hard decimal KB maximum (1 KB = 1,000 bytes); optionally reduce resolution |
 | Remove image background | Edge-connected removal for near-solid JPEG/PNG backdrops, exported as transparent PNG |
+| OCR | Add searchable text locally with OCRmyPDF and Tesseract; skip pages already containing text |
+| Image size presets | Photo under 50 KB: JPEG; image under 20 KB: lossless WebP with transparency |
+| Batch | Optimize PDFs or run either size preset on multiple files, with progress and Cancel |
 
-Find & Replace changes supported text rather than drawing a cover over it. Embedded TrueType fonts need a readable character map and all replacement glyphs already present in the PDF. A missing glyph or unsupported encoding fails without writing an output. It cannot edit scans, outlined text, encrypted files, or every font and layout. It does not reshape text or reflow paragraphs. See the [synthetic font tests](tests/fonts/README.md) to reproduce the checks. Cropping, overwriting text, watermarks, and page numbers are not redaction. Redaction permanently removes pixels in the selected rectangle in a new copy and flattens every page, discarding selectable text, links, forms, and metadata. Review that output before sharing. The Clerk does not perform OCR. Keep source documents and inspect exported files before relying on them. Edit only unsigned copies. Page selection and merging produce page-only documents, not full copies of metadata, bookmarks, attachments, or forms. Review Excel PDFs before sharing: hidden rows or columns in visible sheets can be included. Only use trusted Office inputs: LibreOffice runs in a fresh profile, not a network sandbox.
+Find & Replace changes supported text rather than drawing a cover over it. Embedded TrueType fonts need a readable character map and all replacement glyphs already present in the PDF. A missing glyph or unsupported encoding fails without writing an output. It cannot edit scans, outlined text, encrypted files, or every font and layout. It does not reshape text or reflow paragraphs. See the [synthetic font tests](tests/fonts/README.md) to reproduce the checks.
+
+Cropping, overwriting text, watermarks, and page numbers are not redaction. Redaction permanently removes pixels in the selected rectangle in a new copy and flattens every page, discarding selectable text, links, forms, and metadata. Review that output before sharing.
+
+OCR can add a searchable layer to scans, but it does not turn them into reliably editable PDF text. Check important names, numbers, and tables against the scan. Opt-in deskew may rerender a tilted page; strongly tilted, blurred, handwritten, or low-contrast scans can still produce errors.
+
+Keep source documents and inspect exported files before relying on them. Edit only unsigned copies. Page selection and merging produce page-only documents, not full copies of metadata, bookmarks, attachments, or forms. Review Excel PDFs before sharing: hidden rows or columns in visible sheets can be included. Only use trusted Office inputs: LibreOffice runs in a fresh profile, not a network sandbox.
 
 Image compression produces no output when the limit cannot be met with the chosen format and resize settings. Formats such as PNG and WebP use lossless encoding here; a smaller resolution may be needed to meet a tight cap. If the unchanged original already fits, its metadata can remain. Plain-background removal is color-based, not an AI cutout tool for complex scenes.
 
 ## Interface
 
 The light desktop workspace uses warm paper, dark ink text, and ink-blue accents. The app mark uses the original supplied artwork: a folded paper sheet and C on an ink-blue tile. Its grouped tool rail, file queue, and single primary action keep the current task in view. The design pass used [Impeccable’s product UI guidance](https://github.com/pbakaus/impeccable); Impeccable is not a runtime dependency.
+
+Drop files anywhere inside the app window. Use Organize pages to preview thumbnails and reorder them by dragging, or use the move controls. In a batch, Cancel stops new work and discards the active result if it has not been published; completed files stay in place.
 
 ## CLI examples
 
@@ -73,4 +84,8 @@ cargo run -- resize-image photo.png small.png 800 600 fit
 cargo run -- convert-image photo.png photo.webp webp
 cargo run -- compress-image photo.png upload.jpg 100 resize
 cargo run -- remove-background headshot.jpg cutout.png 28
+cargo run -- image-preset photo.png upload.jpg photo50
+cargo run -- image-preset icon.png upload.webp image20
+cargo run -- ocr scanned.pdf searchable.pdf eng 300
+cargo run -- ocr tilted.pdf deskewed.pdf eng 300 deskew
 ```

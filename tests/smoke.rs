@@ -421,3 +421,105 @@ fn image_background_removal_produces_real_transparency() {
     assert_eq!(result.get_pixel(0, 0).0[3], 0);
     assert_eq!(result.get_pixel(30, 20).0, [47, 63, 92, 255]);
 }
+
+#[test]
+fn preset_exports_are_strictly_below_the_displayed_limits() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("source.png");
+    let photo = dir.path().join("photo.jpg");
+    let image = dir.path().join("small.webp");
+    let mut pixels = image::RgbaImage::new(320, 240);
+    for (x, y, pixel) in pixels.enumerate_pixels_mut() {
+        *pixel = image::Rgba([
+            (x * 7 + y * 3) as u8,
+            (x * y + 63) as u8,
+            (y * 11) as u8,
+            if x < 40 { 0 } else { 255 },
+        ]);
+    }
+    pixels.save(&source).unwrap();
+    clerk(&[
+        "image-preset",
+        source.to_str().unwrap(),
+        photo.to_str().unwrap(),
+        "photo50",
+    ]);
+    clerk(&[
+        "image-preset",
+        source.to_str().unwrap(),
+        image.to_str().unwrap(),
+        "image20",
+    ]);
+    assert!(fs::metadata(&photo).unwrap().len() < 50_000);
+    assert!(fs::metadata(&image).unwrap().len() < 20_000);
+    assert_eq!(
+        image::open(image).unwrap().to_rgba8().get_pixel(0, 0).0[3],
+        0
+    );
+}
+
+#[test]
+fn ocr_makes_an_image_only_page_searchable_when_tools_are_installed() {
+    for (program, arg) in [
+        ("ocrmypdf", "--version"),
+        ("tesseract", "--version"),
+        ("pdftotext", "-v"),
+        ("pdftoppm", "-v"),
+        ("pdfinfo", "-v"),
+    ] {
+        if Command::new(program).arg(arg).output().is_err() {
+            return;
+        }
+    }
+    let langs = Command::new("tesseract")
+        .arg("--list-langs")
+        .output()
+        .unwrap();
+    if !String::from_utf8_lossy(&langs.stdout)
+        .lines()
+        .any(|l| l.trim() == "eng")
+    {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let original = dir.path().join("source.pdf");
+    let rendered = dir.path().join("rendered");
+    let scanned = dir.path().join("scan.pdf");
+    let searchable = dir.path().join("searchable.pdf");
+    fixture(&original);
+    clerk(&[
+        "pdf-to-jpg",
+        original.to_str().unwrap(),
+        rendered.to_str().unwrap(),
+        "300",
+    ]);
+    let mut pictures: Vec<_> = fs::read_dir(&rendered)
+        .unwrap()
+        .map(|p| p.unwrap().path())
+        .collect();
+    pictures.sort();
+    clerk(&[
+        "jpg-to-pdf",
+        scanned.to_str().unwrap(),
+        pictures[0].to_str().unwrap(),
+    ]);
+    let extract = |file: &Path| {
+        let out = Command::new("pdftotext")
+            .arg(file)
+            .arg("-")
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+        String::from_utf8(out.stdout).unwrap()
+    };
+    assert!(extract(&scanned).trim().is_empty());
+    clerk(&[
+        "ocr",
+        scanned.to_str().unwrap(),
+        searchable.to_str().unwrap(),
+        "eng",
+        "300",
+    ]);
+    assert_eq!(pages(&searchable), 1);
+    assert!(extract(&searchable).to_lowercase().contains("first page"));
+}

@@ -66,6 +66,44 @@ pub enum ResizeMode {
     Stretch,
 }
 
+/// Upload-friendly presets using decimal KB, with strict upper bounds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Preset {
+    Photo50,
+    Image20,
+}
+
+impl Preset {
+    pub fn from_name(name: &str) -> Result<Self> {
+        match name.trim().to_ascii_lowercase().as_str() {
+            "photo50" | "photo-50" => Ok(Self::Photo50),
+            "image20" | "image-20" => Ok(Self::Image20),
+            _ => bail!("Choose photo50 or image20"),
+        }
+    }
+
+    pub const fn format(self) -> Format {
+        match self {
+            Self::Photo50 => Format::Jpeg,
+            Self::Image20 => Format::Webp,
+        }
+    }
+
+    pub const fn extension(self) -> &'static str {
+        match self {
+            Self::Photo50 => "jpg",
+            Self::Image20 => "webp",
+        }
+    }
+
+    pub const fn max_bytes(self) -> u64 {
+        match self {
+            Self::Photo50 => 49_999,
+            Self::Image20 => 19_999,
+        }
+    }
+}
+
 fn destination(path: &Path) -> Result<Format> {
     ensure!(
         !path.try_exists()?,
@@ -410,17 +448,22 @@ fn attempt(image: &DynamicImage, format: Format, quality: u8, cap: u64) -> Resul
     Ok(Some(out.bytes))
 }
 
-fn encode_under_cap(image: &DynamicImage, format: Format, cap: u64) -> Result<Option<Vec<u8>>> {
+fn encode_under_cap(
+    image: &DynamicImage,
+    format: Format,
+    cap: u64,
+    min_quality: u8,
+) -> Result<Option<Vec<u8>>> {
     let highest = attempt(image, format, JPEG_QUALITY, cap)?;
     if highest.is_some() || format != Format::Jpeg {
         return Ok(highest);
     }
-    let Some(mut best) = attempt(image, format, 1, cap)? else {
+    let Some(mut best) = attempt(image, format, min_quality, cap)? else {
         return Ok(None);
     };
     // Encoded length is generally increasing in quality, not mathematically
     // monotone. The actual bytes are checked at every trial and when published.
-    let (mut low, mut high) = (2, JPEG_QUALITY - 1);
+    let (mut low, mut high) = (min_quality + 1, JPEG_QUALITY - 1);
     while low <= high {
         let quality = (low + high) / 2;
         if let Some(bytes) = attempt(image, format, quality, cap)? {
@@ -438,6 +481,33 @@ fn encode_under_cap(image: &DynamicImage, format: Format, cap: u64) -> Result<Op
 /// If allowed, try successively smaller, aspect-preserving dimensions.
 pub fn compress(input: &Path, output: &Path, max_bytes: u64, allow_resize: bool) -> Result<()> {
     let format = destination(output)?;
+    compress_as(input, output, format, max_bytes, allow_resize, 1)
+}
+
+/// Produce a JPEG strictly under 50 KB, or a lossless-WebP image strictly
+/// under 20 KB. If necessary, downsample while preserving aspect ratio;
+/// never upscale. An already compliant image is copied byte-for-byte.
+pub fn compress_preset(input: &Path, output: &Path, preset: Preset) -> Result<()> {
+    let format = destination(output)?;
+    ensure!(
+        format == preset.format(),
+        "Choose a .{} output for this preset",
+        preset.extension()
+    );
+    // Prefer a smaller usable photo over full-size image with severe
+    // compression artifacts. Explicit custom compression can still go to 1.
+    let min_quality = if preset == Preset::Photo50 { 55 } else { 1 };
+    compress_as(input, output, format, preset.max_bytes(), true, min_quality)
+}
+
+fn compress_as(
+    input: &Path,
+    output: &Path,
+    format: Format,
+    max_bytes: u64,
+    allow_resize: bool,
+    min_quality: u8,
+) -> Result<()> {
     ensure!(
         max_bytes > 0,
         "The file size limit must be greater than zero"
@@ -466,7 +536,7 @@ pub fn compress(input: &Path, output: &Path, max_bytes: u64, allow_resize: bool)
             let (w, h) = fit((w, h), (longest, longest));
             Cow::Owned(resample(&image, w, h))
         };
-        if let Some(bytes) = encode_under_cap(&sample, format, max_bytes)? {
+        if let Some(bytes) = encode_under_cap(&sample, format, max_bytes, min_quality)? {
             return publish(output, Some(max_bytes), |writer| {
                 Ok(writer.write_all(&bytes)?)
             });
@@ -608,6 +678,68 @@ mod tests {
         assert!(compress(&src, &jpg, 10, true).is_err());
         assert_eq!(fs::read(&jpg)?, existing);
         assert_eq!(fs::read(&src)?, src_bytes);
+        Ok(())
+    }
+
+    #[test]
+    fn photo_preset_reencodes_a_jpeg_at_the_exact_threshold() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let src = dir.path().join("threshold.jpg");
+        let out = dir.path().join("upload.jpeg");
+        let im = DynamicImage::ImageRgb8(RgbImage::from_pixel(40, 65, Rgb([36, 125, 181])));
+        let original = attempt(&im, Format::Jpeg, 95, 1_000_000)?.unwrap();
+        let padding = 50_000 - original.len();
+        let mut threshold = Vec::with_capacity(50_000);
+        threshold.extend_from_slice(&original[..2]);
+        threshold.extend_from_slice(&[0xff, 0xef]);
+        // A valid, length-delimited APP15 marker, not an invalid file
+        // disguised as an image or a change to the source raster.
+        threshold.extend_from_slice(&((padding - 2) as u16).to_be_bytes());
+        threshold.resize(threshold.len() + padding - 4, 0);
+        threshold.extend_from_slice(&original[2..]);
+        assert_eq!(threshold.len(), 50_000);
+        fs::write(&src, &threshold)?;
+        assert_eq!(Preset::Photo50.max_bytes(), 49_999);
+        compress_preset(&src, &out, Preset::from_name("photo-50")?)?;
+        assert!(fs::metadata(&out)?.len() < 50_000);
+        assert_eq!(image::image_dimensions(&out)?, (40, 65));
+        assert_eq!(fs::read(&src)?, threshold);
+        assert!(compress_preset(&src, &out, Preset::Photo50).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn image_preset_preserves_alpha_and_reduces_dimensions_for_cap() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let src = dir.path().join("layered.png");
+        let out = dir.path().join("upload.webp");
+        let mut state = 55_u32;
+        let mut noise = || {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (state >> 24) as u8
+        };
+        let image = RgbaImage::from_fn(272, 192, |x, y| {
+            if x < 40 || y < 30 {
+                Rgba([0; 4])
+            } else {
+                Rgba([noise(), noise(), noise(), 155])
+            }
+        });
+        image.save(&src)?;
+        let preset = Preset::from_name(" IMAGE20 ")?;
+        assert_eq!(preset.max_bytes(), 19_999);
+        assert_eq!(preset.extension(), "webp");
+        let wrong = dir.path().join("wrong.png");
+        assert!(compress_preset(&src, &wrong, preset).is_err());
+        assert!(!wrong.exists());
+        compress_preset(&src, &out, preset)?;
+        assert!(fs::metadata(&out)?.len() < 20_000);
+        let output = image::open(&out)?.into_rgba8();
+        let (w, h) = output.dimensions();
+        assert!(w < 272 && h < 192);
+        assert!((i64::from(w) * 192 - i64::from(h) * 272).abs() <= 136);
+        assert_eq!(output.get_pixel(0, 0).0[3], 0);
+        assert_eq!(output.get_pixel(w / 2, h / 2).0[3], 155);
         Ok(())
     }
 
