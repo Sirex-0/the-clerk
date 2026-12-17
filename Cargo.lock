@@ -3630,6 +3630,7 @@ dependencies = [
  "rfd",
  "scraper",
  "tempfile",
+ "ttf-parser",
  "zip 2.6.1",
 ]
 

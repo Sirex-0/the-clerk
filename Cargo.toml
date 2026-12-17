@@ -12,6 +12,7 @@ desktop = ["dep:eframe", "dep:rfd"]
 anyhow = "1"
 getrandom = "0.4"
 flate2 = "1"
+ttf-parser = "0.25"
 lopdf_sec = { package = "lopdf", version = "0.48", default-features = false }
 lopdf = "0.38"
 tempfile = "3"

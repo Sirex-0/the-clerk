@@ -29,7 +29,7 @@ cargo test
 | PDF ↔ HTML | Text-first export and import; HTML import does not render CSS or load external content |
 | Edit PDF pages | Merge, reorder, extract, rotate and crop pages; omit pages to remove them |
 | Page numbers / watermarks | Add visible numbering or a text watermark to selected pages |
-| Edit existing text | Find and replace printable ASCII in supported editable PDF text; no paragraph reflow |
+| Edit existing text | Find and replace case-sensitive Unicode text in supported standard and embedded TrueType PDF fonts; no paragraph reflow |
 | Passwords | Protect an unencrypted copy and unlock an encrypted copy with the known password |
 | Permanent redaction | Black out a rectangle on selected pages and build a new image-only PDF for the whole document |
 | Sign visibly | Stamp a typed name on a new copy; not a certificate or proof of identity |
@@ -39,13 +39,13 @@ cargo test
 | Compress images | Hard decimal KB maximum (1 KB = 1,000 bytes); optionally reduce resolution |
 | Remove image background | Edge-connected removal for near-solid JPEG/PNG backdrops, exported as transparent PNG |
 
-Find & Replace changes supported text rather than drawing a cover over it. It cannot edit scans, outlined text, encrypted files, or every font and layout. Cropping, overwriting text, watermarks, and page numbers are not redaction. Redaction permanently removes pixels in the selected rectangle in a new copy and flattens every page, discarding selectable text, links, forms, and metadata. Review that output before sharing. The Clerk does not perform OCR. Keep source documents and inspect exported files before relying on them. Edit only unsigned copies. Page selection and merging produce page-only documents, not full copies of metadata, bookmarks, attachments, or forms. Review Excel PDFs before sharing: hidden rows or columns in visible sheets can be included. Only use trusted Office inputs: LibreOffice runs in a fresh profile, not a network sandbox.
+Find & Replace changes supported text rather than drawing a cover over it. Embedded TrueType fonts need a readable character map and all replacement glyphs already present in the PDF. A missing glyph or unsupported encoding fails without writing an output. It cannot edit scans, outlined text, encrypted files, or every font and layout. It does not reshape text or reflow paragraphs. See the [synthetic font tests](tests/fonts/README.md) to reproduce the checks. Cropping, overwriting text, watermarks, and page numbers are not redaction. Redaction permanently removes pixels in the selected rectangle in a new copy and flattens every page, discarding selectable text, links, forms, and metadata. Review that output before sharing. The Clerk does not perform OCR. Keep source documents and inspect exported files before relying on them. Edit only unsigned copies. Page selection and merging produce page-only documents, not full copies of metadata, bookmarks, attachments, or forms. Review Excel PDFs before sharing: hidden rows or columns in visible sheets can be included. Only use trusted Office inputs: LibreOffice runs in a fresh profile, not a network sandbox.
 
 Image compression produces no output when the limit cannot be met with the chosen format and resize settings. Formats such as PNG and WebP use lossless encoding here; a smaller resolution may be needed to meet a tight cap. If the unchanged original already fits, its metadata can remain. Plain-background removal is color-based, not an AI cutout tool for complex scenes.
 
 ## Interface
 
-The light desktop workspace uses warm paper, dark ink text, and ink-blue accents. The app mark is a rounded paper ribbon bent into a C, with a lighter-blue folded corner. Its grouped tool rail, file queue, and single primary action keep the current task in view. The design pass used [Impeccable’s product UI guidance](https://github.com/pbakaus/impeccable); Impeccable is not a runtime dependency.
+The light desktop workspace uses warm paper, dark ink text, and ink-blue accents. The app mark uses the original supplied artwork: a folded paper sheet and C on an ink-blue tile. Its grouped tool rail, file queue, and single primary action keep the current task in view. The design pass used [Impeccable’s product UI guidance](https://github.com/pbakaus/impeccable); Impeccable is not a runtime dependency.
 
 ## CLI examples
 

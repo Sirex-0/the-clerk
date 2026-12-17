@@ -4,7 +4,10 @@
 //! and file handling as the CLI; the GUI never shells out to another Clerk.
 
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::sync::{
+    mpsc::{self, Receiver, TryRecvError},
+    OnceLock,
+};
 use std::time::Duration;
 
 use anyhow::{bail, ensure, Context, Result};
@@ -17,113 +20,29 @@ use rfd::FileDialog;
 const INK: Color32 = Color32::from_rgb(32, 39, 53);
 const MUTED: Color32 = Color32::from_rgb(83, 96, 115);
 const ACCENT: Color32 = Color32::from_rgb(25, 61, 115);
-const FOLD: Color32 = Color32::from_rgb(139, 177, 226);
-const CREASE: Color32 = Color32::from_rgb(49, 87, 140);
 const SELECTED: Color32 = Color32::from_rgb(225, 235, 251);
 const SHEET: Color32 = Color32::from_rgb(254, 252, 246);
 const CANVAS: Color32 = Color32::from_rgb(247, 244, 235);
 const LINE: Color32 = Color32::from_rgb(217, 212, 201);
 const ERROR: Color32 = Color32::from_rgb(160, 41, 30);
-// Match assets/the-clerk.svg. The top of the ink strip ends in a
-// diagonal crease, with a lighter paper fold on the far side of it.
-const FOLD_POINTS: [egui::Pos2; 3] = [
-    egui::pos2(48.77, 17.0),
-    egui::pos2(41.23, 25.0),
-    egui::pos2(51.1, 24.2),
-];
-
-fn clerk_letter() -> Vec<egui::Pos2> {
-    let mut points = vec![egui::pos2(45.0, 21.0)];
-    for [b, c, d] in [
-        [(41.5, 17.7), (37.0, 16.0), (32.0, 16.0)],
-        [(22.5, 16.0), (15.5, 22.9), (15.5, 32.0)],
-        [(15.5, 41.1), (22.5, 48.0), (32.0, 48.0)],
-        [(37.0, 48.0), (41.0, 46.3), (44.0, 43.0)],
-    ] {
-        let a = *points.last().unwrap();
-        let (b, c, d) = (
-            egui::vec2(b.0, b.1),
-            egui::vec2(c.0, c.1),
-            egui::vec2(d.0, d.1),
-        );
-        for i in 1..=12 {
-            let t = i as f32 / 12.0;
-            let u = 1.0 - t;
-            let sample = a.to_vec2() * u.powi(3)
-                + b * (3.0 * u * u * t)
-                + c * (3.0 * u * t * t)
-                + d * t.powi(3);
-            points.push(sample.to_pos2());
+// Rendered directly from the uploaded assets/the-clerk.svg. Both the window
+// icon and the in-app texture use this same bundled raster.
+fn clerk_icon() -> &'static egui::IconData {
+    static ICON: OnceLock<egui::IconData> = OnceLock::new();
+    ICON.get_or_init(|| {
+        let image = image::load_from_memory_with_format(
+            include_bytes!("../../assets/the-clerk.png"),
+            image::ImageFormat::Png,
+        )
+        .expect("bundled logo must be valid PNG")
+        .into_rgba8();
+        let (width, height) = image.dimensions();
+        egui::IconData {
+            rgba: image.into_raw(),
+            width,
+            height,
         }
-    }
-    points
-}
-
-// Supersample the same geometry for the native window, with no SVG runtime.
-fn clerk_icon() -> egui::IconData {
-    const SIZE: u32 = 64;
-    let mut rgba = Vec::with_capacity((SIZE * SIZE * 4) as usize);
-    let path: Vec<_> = clerk_letter()
-        .windows(2)
-        .map(|pair| {
-            let a = pair[0];
-            let delta = pair[1] - a;
-            (a, delta, delta.length_sq().recip())
-        })
-        .collect();
-    let [a, b, c] = FOLD_POINTS;
-    let triangle = [(a, b), (b, c), (c, a)];
-    let seam = b - a;
-    let seam_inv = seam.length_sq().recip();
-    for y in 0..SIZE {
-        for x in 0..SIZE {
-            let mut rgb = [0u32; 3];
-            let mut count = 0u32;
-            for j in 0..4 {
-                for i in 0..4 {
-                    let px = x as f32 + (i as f32 + 0.5) * 0.25;
-                    let py = y as f32 + (j as f32 + 0.5) * 0.25;
-                    if (px - px.clamp(15.0, 49.0)).powi(2) + (py - py.clamp(15.0, 49.0)).powi(2)
-                        > 225.0
-                    {
-                        continue;
-                    }
-                    let p = egui::pos2(px, py);
-                    let seam_pos = (p - a).dot(seam) * seam_inv;
-                    let color = if (0.0..=1.0).contains(&seam_pos)
-                        && (p - a - seam_pos * seam).length_sq() <= 0.36
-                    {
-                        CREASE
-                    } else if triangle
-                        .into_iter()
-                        .all(|(l, r)| (r - l).x * (p - l).y <= (r - l).y * (p - l).x)
-                    {
-                        FOLD
-                    } else if path.iter().enumerate().any(|(index, &(a, delta, inv))| {
-                        let rel = p - a;
-                        let t = rel.dot(delta) * inv;
-                        (index != 0 || t >= 0.0)
-                            && (rel - t.clamp(0.0, 1.0) * delta).length_sq() <= 30.25
-                    }) {
-                        ACCENT
-                    } else {
-                        SHEET
-                    };
-                    for (sum, channel) in rgb.iter_mut().zip(color.to_array()) {
-                        *sum += u32::from(channel);
-                    }
-                    count += 1;
-                }
-            }
-            rgba.extend(rgb.map(|value| (value / count.max(1)) as u8));
-            rgba.push(((count * 255 + 8) / 16) as u8);
-        }
-    }
-    egui::IconData {
-        rgba,
-        width: SIZE,
-        height: SIZE,
-    }
+    })
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -247,7 +166,7 @@ impl Tool {
             Self::Crop => ("Crop pages", "crop", "Trim the visible area by setting how much to remove from each edge. Cropping does not remove hidden content."),
             Self::Number => ("Page numbers", "number-pages", "Put a page number at the bottom center of each selected page."),
             Self::Watermark => ("Watermark", "watermark", "Add diagonal text to the selected pages, such as DRAFT or CONFIDENTIAL."),
-            Self::Replace => ("Find & replace", "replace-text", "Replace existing text in supported PDFs. Scans and some fonts aren't supported; text doesn't reflow."),
+            Self::Replace => ("Find & replace", "replace-text", "Replace existing text in supported PDFs. Scans and some fonts aren't supported. Text isn't reshaped or reflowed."),
             Self::Jpg => ("PDF to JPG", "pdf-to-jpg", "Save one JPG per page using Poppler. Higher resolutions produce larger images."),
             Self::Word => ("PDF to Word", "pdf-to-docx", "Export editable text to DOCX with Poppler (pdftotext). No images, original layout or OCR."),
             Self::Slides => ("PDF to PowerPoint", "pdf-to-pptx", "Create one image per slide with Poppler (pdftoppm). Slide text will not be editable."),
@@ -426,6 +345,21 @@ impl Drop for Secret {
 }
 
 impl Job {
+    fn replace_text_issue(&self) -> Option<&'static str> {
+        if self.find_text.is_empty() {
+            Some("Enter the text to find.")
+        } else if [&self.find_text, &self.replace_with]
+            .into_iter()
+            .any(|text| text.chars().take(257).count() > 256 || text.chars().any(char::is_control))
+        {
+            Some("Use up to 256 characters in each field, without control characters.")
+        } else if self.find_text == self.replace_with {
+            Some("Find and replacement text are identical.")
+        } else {
+            None
+        }
+    }
+
     fn output_type(&self) -> &'static str {
         if matches!(
             self.tool,
@@ -588,14 +522,9 @@ impl Job {
                 args.push(text.to_owned());
             }
             Tool::Replace => {
-                ensure!(!self.find_text.is_empty(), "Enter the text to find.");
-                ensure!(
-                    [&self.find_text, &self.replace_with]
-                        .into_iter()
-                        .all(|field| field.len() <= 256
-                            && field.bytes().all(|c| (b' '..=b'~').contains(&c))),
-                    "Use up to 256 printable ASCII characters in each field."
-                );
+                if let Some(issue) = self.replace_text_issue() {
+                    bail!("{issue}");
+                }
                 args.push(self.find_text.clone());
                 args.push(self.replace_with.clone());
             }
@@ -683,6 +612,7 @@ struct Clerk {
     status: Option<Result<()>>,
     close_when_done: bool,
     tool_rail: ToolRail,
+    logo: Option<egui::TextureHandle>,
 }
 
 impl Clerk {
@@ -822,22 +752,18 @@ impl Clerk {
 
     fn navigation(&mut self, ui: &mut Ui) {
         ui.horizontal(|ui| {
-            let (logo, _) = ui.allocate_exact_size(vec2(32.0, 32.0), egui::Sense::hover());
-            let painter = ui.painter();
-            painter.rect_filled(logo, 7.5, SHEET);
-            let scale = |p: egui::Pos2| logo.min + p.to_vec2() * 0.5;
-            let path: Vec<_> = clerk_letter().into_iter().map(scale).collect();
-            if let Some(&last) = path.last() {
-                painter.circle_filled(last, 2.75, ACCENT);
-            }
-            painter.add(egui::Shape::line(path, Stroke::new(5.5_f32, ACCENT)));
-            let fold = FOLD_POINTS.map(scale);
-            painter.add(egui::Shape::convex_polygon(
-                fold.to_vec(),
-                FOLD,
-                Stroke::NONE,
-            ));
-            painter.line_segment([fold[0], fold[1]], Stroke::new(0.6_f32, CREASE));
+            let texture = self.logo.get_or_insert_with(|| {
+                let icon = clerk_icon();
+                ui.ctx().load_texture(
+                    "The Clerk logo",
+                    egui::ColorImage::from_rgba_unmultiplied(
+                        [icon.width as usize, icon.height as usize],
+                        &icon.rgba,
+                    ),
+                    egui::TextureOptions::LINEAR,
+                )
+            });
+            ui.image((texture.id(), vec2(32.0, 32.0)));
             ui.label(RichText::new("The Clerk").size(23.0).strong().color(INK));
         });
         ui.add_space(12.0);
@@ -1298,7 +1224,7 @@ impl Clerk {
             }
             ui.label(
                 RichText::new(
-                    "Exact, case-sensitive matches. Use printable ASCII. This is not redaction.",
+                    "Case and spaces must match exactly. The PDF's font must support the characters. This is not redaction.",
                 )
                 .small()
                 .color(MUTED),
@@ -1551,8 +1477,8 @@ impl Clerk {
             Some("Enter the watermark text.")
         } else if job.tool == Tool::Watermark && job.watermark.trim().chars().count() > 120 {
             Some("Keep the watermark to 120 characters.")
-        } else if job.tool == Tool::Replace && job.find_text.is_empty() {
-            Some("Enter the text to find.")
+        } else if let (Tool::Replace, Some(issue)) = (job.tool, job.replace_text_issue()) {
+            Some(issue)
         } else if job.tool == Tool::Compare && job.inputs.len() != 2 {
             Some("Add both versions of the PDF.")
         } else if job.tool == Tool::Redact && (job.redaction[2] <= 0.0 || job.redaction[3] <= 0.0) {
@@ -1761,7 +1687,7 @@ fn main() -> eframe::Result {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([900.0, 660.0])
             .with_min_inner_size([720.0, 520.0])
-            .with_icon(clerk_icon())
+            .with_icon(clerk_icon().clone())
             .with_drag_and_drop(true),
         ..Default::default()
     };
@@ -2002,7 +1928,7 @@ mod tests {
             ]
         );
         assert!(job.args().is_ok());
-        job.find_text = "☀".into();
+        job.find_text = "line break\n".into();
         assert!(job.args().is_err());
         job.switch(Tool::Compare);
         assert!(job.args().is_err());
@@ -2157,14 +2083,72 @@ mod tests {
     }
 
     #[test]
-    fn window_icon_has_transparent_corners_and_an_open_letter_c() {
+    fn find_replace_form_preserves_unicode_case_and_whitespace() -> Result<()> {
+        let mut app = Clerk::default();
+        app.job.switch(Tool::Replace);
+        app.job.add(vec!["Source.pdf".into()])?;
+        let ctx = egui::Context::default();
+        configure(&ctx);
+        let layout = ctx.run(
+            RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    vec2(900.0, 660.0),
+                )),
+                ..Default::default()
+            },
+            |ctx| app.show(ctx),
+        );
+        let _ = ctx.run(click(&layout, "Exact text to find"), |ctx| app.show(ctx));
+        let layout = ctx.run(
+            RawInput {
+                events: vec![Event::Text(" café α ".into())],
+                ..Default::default()
+            },
+            |ctx| app.show(ctx),
+        );
+        let _ = ctx.run(click(&layout, "Leave blank to remove matches"), |ctx| {
+            app.show(ctx)
+        });
+        let _ = ctx.run(
+            RawInput {
+                events: vec![Event::Text(" été Ω ".into())],
+                ..Default::default()
+            },
+            |ctx| app.show(ctx),
+        );
+        assert_eq!(
+            app.job.args()?,
+            [
+                "replace-text",
+                "Source.pdf",
+                "Source-edited.pdf",
+                " café α ",
+                " été Ω "
+            ]
+        );
+        app.job.find_text = "é".repeat(256);
+        assert!(app.job.args().is_ok());
+        app.job.find_text.push('é');
+        assert!(app.job.args().is_err());
+        app.job.find_text = "abc\u{0085}".into();
+        assert!(app.job.args().is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn window_icon_renders_the_bundled_logo() {
         let icon = clerk_icon();
-        assert_eq!(icon.rgba.len(), 64 * 64 * 4);
-        assert_eq!(icon.rgba[3], 0);
-        let pixel = |x: usize, y: usize| &icon.rgba[4 * (64 * y + x)..][..4];
-        assert_eq!(pixel(15, 32), ACCENT.to_array());
-        assert_eq!(pixel(45, 32), SHEET.to_array());
-        assert_eq!(pixel(47, 22), FOLD.to_array());
+        assert_eq!((icon.width, icon.height), (128, 128));
+        assert_eq!(icon.rgba.len(), 128 * 128 * 4);
+        let opaque = icon
+            .rgba
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .filter(|pixel| pixel[3] == 255);
+        assert!(opaque.clone().any(|pixel| pixel[2] > pixel[0]));
+        assert!(opaque.clone().any(|pixel| pixel[0] > 200));
     }
 
     #[test]

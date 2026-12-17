@@ -1,10 +1,11 @@
-//! Edit searchable text, never a visual overlay. Restricted to direct page text in
-//! supported Latin Type 1 fonts; this is not a reflow engine or a redaction tool.
+//! Edit searchable text, never a visual overlay. Restricted to known simple
+//! encodings and verified embedded TrueType glyphs. No reflow or redaction.
 
 use anyhow::{bail, ensure, Context, Result};
 use flate2::{Decompress, FlushDecompress, Status};
 use lopdf::{Dictionary, Document, Object, ObjectId, Stream};
-use std::{ops::Range, path::Path};
+use std::{collections::HashMap, ops::Range, path::Path, rc::Rc};
+use ttf_parser::{Face, GlyphId, PlatformId};
 
 use crate::{edit, optimize::live_objects};
 
@@ -19,7 +20,7 @@ struct PageEdit {
     count: usize,
 }
 
-/// Replace case-sensitive, literal printable ASCII in selected one-based pages.
+/// Replace case-sensitive, literal Unicode text in selected one-based pages.
 /// An empty page list selects all pages. Empty replacement text is allowed.
 /// The replacement may move text within the same string; it cannot reflow a page.
 pub fn replace_text(
@@ -33,8 +34,8 @@ pub fn replace_text(
     ensure!(
         [from, to]
             .into_iter()
-            .all(|s| s.len() <= MAX_TEXT && s.bytes().all(|c| (b' '..=b'~').contains(&c))),
-        "Find and replacement text must each be at most {MAX_TEXT} printable ASCII characters"
+            .all(|s| s.chars().count() <= MAX_TEXT && !s.chars().any(char::is_control)),
+        "Find and replacement text must each be at most {MAX_TEXT} characters, without control characters"
     );
     ensure!(from != to, "Find and replacement text are identical");
     ensure!(
@@ -53,12 +54,13 @@ pub fn replace_text(
         "Text replacement does not support interactive forms, layered, or tagged PDFs"
     );
     let mut count = 0_usize;
+    let mut fonts = FontCache::new();
     for (index, id) in selected.into_iter().enumerate() {
         let number = pages
             .get(index)
             .map_or(index + 1, |&number| number as usize);
-        let plan =
-            edit_page(&doc, id, from, to).with_context(|| format!("Cannot edit page {number}"))?;
+        let plan = edit_page(&doc, id, from, to, &mut fonts)
+            .with_context(|| format!("Cannot edit page {number}"))?;
         if let Some(plan) = plan {
             for (id, stream) in plan.new_streams {
                 doc.set_object(id, stream);
@@ -83,7 +85,13 @@ pub fn replace_text(
     Ok(count)
 }
 
-fn edit_page(doc: &Document, page: ObjectId, from: &str, to: &str) -> Result<Option<PageEdit>> {
+fn edit_page(
+    doc: &Document,
+    page: ObjectId,
+    from: &str,
+    to: &str,
+    fonts: &mut FontCache,
+) -> Result<Option<PageEdit>> {
     let page_dict = doc.get_dictionary(page)?;
     let Ok(contents) = page_dict.get(b"Contents") else {
         return Ok(None);
@@ -121,7 +129,7 @@ fn edit_page(doc: &Document, page: ObjectId, from: &str, to: &str) -> Result<Opt
     let resources = edit::inherited(doc, page, b"Resources")?
         .map(|v| doc.dereference(v).and_then(|(_, v)| v.as_dict()))
         .transpose()?;
-    let segments = scan_text(doc, resources, &data)?;
+    let segments = scan_text(doc, resources, &data, fonts)?;
     let pattern = Pattern::new(from.as_bytes());
     let may_have_implicit_space = from.trim().contains(' ');
     ensure!(
@@ -134,27 +142,26 @@ fn edit_page(doc: &Document, page: ObjectId, from: &str, to: &str) -> Result<Opt
     let mut count = 0_usize;
     let mut upper_bound = data.len();
     for segment in segments {
-        let normalized = segment.searchable()?;
-        let mut matches = normalized
+        let mut matches = segment
+            .text
             .match_indices(from)
             .map(|(start, _)| start)
             .peekable();
         if matches.peek().is_none() {
             continue;
         }
-        ensure!(
-            to.bytes().all(|c| segment.encoding.maps_ascii(c)),
-            "This font can't encode the replacement's apostrophe or backtick as ASCII"
-        );
+        let encoded = segment.encoding.encode(to)?;
 
         let start = segment.range.start;
         let end = segment.range.end;
         let mut replacement = vec![b'<'];
         let mut copied = 0;
         for found in matches {
-            push_hex(&mut replacement, &segment.bytes[copied..found])?;
-            push_hex(&mut replacement, to.as_bytes())?;
-            copied = found + from.len();
+            let start = segment.source_offset(found)?;
+            let end = segment.source_offset(found + from.len())?;
+            push_hex(&mut replacement, &segment.bytes[copied..start])?;
+            push_hex(&mut replacement, &encoded)?;
+            copied = end;
             count += 1;
         }
         push_hex(&mut replacement, &segment.bytes[copied..])?;
@@ -371,24 +378,29 @@ fn a85_add(value: u32, next: u8) -> Result<u32> {
         .context("Invalid ASCII85 digit")
 }
 
-#[derive(Clone, Copy)]
-enum Encoding {
-    Standard,
-    WinAnsi,
+/// Source codes are always one (simple fonts) or two (Identity-H) bytes.
+struct Encoding {
+    width: usize,
+    forward: HashMap<u16, String>,
+    inverse: HashMap<char, Option<u16>>,
+    embedded: bool,
 }
 
 impl Encoding {
-    fn maps_ascii(self, byte: u8) -> bool {
-        (b' '..=b'~').contains(&byte)
-            && (!matches!(self, Self::Standard) || !matches!(byte, b'\'' | b'\x60'))
-    }
-
-    fn ascii_or_null(self, byte: u8) -> u8 {
-        if self.maps_ascii(byte) {
-            byte
-        } else {
-            0
+    fn encode(&self, text: &str) -> Result<Vec<u8>> {
+        let mut out = Vec::with_capacity(text.len() * self.width);
+        for ch in text.chars() {
+            let code = match self.inverse.get(&ch) {
+                Some(Some(code)) => *code,
+                Some(None) => bail!("The existing font has ambiguous mappings for U+{:04X}", ch as u32),
+                None => bail!(
+                    "The existing font does not have a verified glyph and character mapping for U+{:04X}",
+                    ch as u32
+                ),
+            };
+            out.extend_from_slice(&code.to_be_bytes()[2 - self.width..]);
         }
+        Ok(out)
     }
 }
 
@@ -401,17 +413,19 @@ struct State {
 struct Segment {
     range: Range<usize>,
     bytes: Vec<u8>,
-    encoding: Encoding,
+    encoding: Rc<Encoding>,
+    text: String,
+    utf8_offsets: Vec<u32>,
 }
 
 impl Segment {
-    fn searchable(&self) -> Result<String> {
-        let bytes = self
-            .bytes
-            .iter()
-            .map(|&b| self.encoding.ascii_or_null(b))
-            .collect();
-        Ok(String::from_utf8(bytes)?)
+    fn source_offset(&self, utf8_offset: usize) -> Result<usize> {
+        let code = self
+            .utf8_offsets
+            .binary_search(&(utf8_offset as u32))
+            .ok()
+            .context("The search matches only part of a ligature or multi-character glyph")?;
+        Ok(code * self.encoding.width)
     }
 }
 
@@ -421,38 +435,495 @@ fn resource<'a>(
     category: &[u8],
     name: &[u8],
 ) -> Result<&'a Object> {
+    Ok(doc
+        .dereference(resource_reference(doc, resources, category, name)?)?
+        .1)
+}
+
+fn resource_reference<'a>(
+    doc: &'a Document,
+    resources: Option<&'a Dictionary>,
+    category: &[u8],
+    name: &[u8],
+) -> Result<&'a Object> {
     Ok(resources
         .context("PDF page has no resources")?
         .get_deref(category, doc)?
         .as_dict()?
-        .get_deref(name, doc)?)
+        .get(name)?)
 }
 
-fn font_encoding(doc: &Document, resources: Option<&Dictionary>, name: &[u8]) -> Result<Encoding> {
-    let font = resource(doc, resources, b"Font", name)?.as_dict()?;
-    let named = |key| font.get_deref(key, doc).and_then(Object::as_name);
+type FontCache = HashMap<ObjectId, Rc<Encoding>>;
+
+fn font_encoding(
+    doc: &Document,
+    resources: Option<&Dictionary>,
+    name: &[u8],
+    cache: &mut FontCache,
+) -> Result<Rc<Encoding>> {
+    let (id, font) = doc.dereference(resource_reference(doc, resources, b"Font", name)?)?;
+    if let Some(cached) = id.and_then(|id| cache.get(&id)) {
+        return Ok(Rc::clone(cached));
+    }
+    let font = font.as_dict()?;
+    let encoding = Rc::new(match font.get_deref(b"Subtype", doc)?.as_name()? {
+        b"Type1" => type1_encoding(doc, font)?,
+        b"Type0" => embedded_encoding(doc, font, true)?,
+        b"TrueType" => embedded_encoding(doc, font, false)?,
+        _ => bail!("Unsupported PDF font type for searchable text replacement"),
+    });
+    if let Some(id) = id {
+        // Font aliases usually recur across pages. Keep cache memory bounded on
+        // documents with hundreds of very large unique character maps.
+        if cache.len() >= 24 {
+            cache.clear();
+        }
+        cache.insert(id, Rc::clone(&encoding));
+    }
+    Ok(encoding)
+}
+
+fn encoding_name<'a>(doc: &'a Document, font: &'a Dictionary) -> Result<Option<&'a [u8]>> {
+    if !font.has(b"Encoding") {
+        return Ok(None);
+    }
+    match font.get_deref(b"Encoding", doc)? {
+        Object::Null => Ok(None),
+        Object::Name(name) => Ok(Some(name)),
+        _ => bail!("Unsupported PDF font encoding dictionary"),
+    }
+}
+
+fn type1_encoding(doc: &Document, font: &Dictionary) -> Result<Encoding> {
     ensure!(
-        named(b"Subtype")? == b"Type1"
-            && matches!(
-                named(b"BaseFont")?,
-                b"Courier" | b"Courier-Bold" | b"Courier-Oblique" | b"Courier-BoldOblique"
-                    | b"Helvetica" | b"Helvetica-Bold" | b"Helvetica-Oblique" | b"Helvetica-BoldOblique"
-                    | b"Times-Roman" | b"Times-Bold" | b"Times-Italic" | b"Times-BoldItalic"
-            )
-            && ![b"ToUnicode".as_slice(), b"FontDescriptor", b"Widths", b"FontMatrix"].iter().any(|key| font.has(key)),
-        "Unsupported PDF font: text editing requires a standard Latin Type 1 font, with no embedded font or character map"
+        matches!(
+            font.get_deref(b"BaseFont", doc)?.as_name()?,
+            b"Courier" | b"Courier-Bold" | b"Courier-Oblique" | b"Courier-BoldOblique"
+                | b"Helvetica" | b"Helvetica-Bold" | b"Helvetica-Oblique" | b"Helvetica-BoldOblique"
+                | b"Times-Roman" | b"Times-Bold" | b"Times-Italic" | b"Times-BoldItalic"
+        ) && ![b"ToUnicode".as_slice(), b"FontDescriptor", b"Widths", b"FontMatrix"].iter().any(|key| font.has(key)),
+        "Unsupported PDF Type 1 font: use an unmodified Standard 14 Latin font or a supported embedded TrueType font"
     );
-    Ok(match font.get(b"Encoding") {
-        Err(_) => Encoding::Standard,
-        Ok(value) => match doc.dereference(value)?.1.as_name().ok() {
-            Some(b"StandardEncoding") => Encoding::Standard,
-            Some(b"WinAnsiEncoding") => Encoding::WinAnsi,
-            _ => bail!("Unsupported PDF font encoding (only StandardEncoding and WinAnsiEncoding are supported)"),
-        },
+    let name = encoding_name(doc, font)?.unwrap_or(b"StandardEncoding");
+    ensure!(
+        matches!(name, b"StandardEncoding" | b"WinAnsiEncoding"),
+        "Unsupported PDF font encoding"
+    );
+    let table = simple_table(doc, name)?;
+    let mut forward = HashMap::new();
+    let mut inverse = HashMap::new();
+    for (code, ch) in table
+        .into_iter()
+        .enumerate()
+        .filter_map(|(i, c)| Some((i, c?)))
+    {
+        forward.insert(code as u16, ch.to_string());
+        // Use the canonical byte for glyph aliases (e.g. space and hyphen).
+        // Some WinAnsi slots reserved by Windows are PDF bullet fallbacks.
+        if ch != '•' || code == 0x95 {
+            inverse.entry(ch).or_insert(Some(code as u16));
+        }
+    }
+    Ok(Encoding {
+        width: 1,
+        forward,
+        inverse,
+        embedded: false,
     })
 }
 
-fn scan_text(doc: &Document, resources: Option<&Dictionary>, data: &[u8]) -> Result<Vec<Segment>> {
+fn simple_table(doc: &Document, name: &[u8]) -> Result<[Option<char>; 256]> {
+    let dummy = lopdf::dictionary! { "Type" => "Font", "Encoding" => Object::Name(name.to_vec()) };
+    let lopdf::Encoding::OneByteEncoding(table) = dummy.get_font_encoding(doc)? else {
+        bail!("Unsupported single-byte PDF font encoding")
+    };
+    Ok(table.map(|c| c.and_then(|c| char::from_u32(c.into()))))
+}
+
+fn embedded_encoding(doc: &Document, font: &Dictionary, composite: bool) -> Result<Encoding> {
+    let name = encoding_name(doc, font)?;
+    let actual = if composite {
+        ensure!(
+            name == Some(b"Identity-H"),
+            "Only horizontal Identity-H composite fonts are supported"
+        );
+        let list = font.get_deref(b"DescendantFonts", doc)?.as_array()?;
+        ensure!(list.len() == 1, "Composite font must have one descendant");
+        let cid_font = doc.dereference(&list[0])?.1.as_dict()?;
+        ensure!(
+            cid_font.get_deref(b"Subtype", doc)?.as_name()? == b"CIDFontType2",
+            "Only TrueType CIDFontType2 descendants are supported"
+        );
+        let collection = cid_font.get_deref(b"CIDSystemInfo", doc)?.as_dict()?;
+        ensure!(
+            collection.get_deref(b"Registry", doc)?.as_str()? == b"Adobe"
+                && collection.get_deref(b"Ordering", doc)?.as_str()? == b"Identity",
+            "Unsupported CID character collection"
+        );
+        cid_font
+    } else {
+        ensure!(
+            matches!(name, None | Some(b"WinAnsiEncoding")),
+            "Unsupported embedded TrueType encoding"
+        );
+        font
+    };
+    let descriptor = actual.get_deref(b"FontDescriptor", doc)?.as_dict()?;
+    ensure!(
+        !descriptor.has(b"FontFile") && !descriptor.has(b"FontFile3"),
+        "Only embedded TrueType outlines are supported"
+    );
+    let program = descriptor
+        .get_deref(b"FontFile2", doc)
+        .context("This PDF font is not embedded")?
+        .as_stream()?;
+    let mut font_data = Vec::new();
+    append_plain(doc, program, &mut font_data).context("Cannot decode embedded TrueType font")?;
+    let face = Face::parse(&font_data, 0).context("Invalid embedded TrueType font")?;
+    ensure!(
+        face.tables().glyf.is_some(),
+        "Embedded font lacks TrueType glyph outlines"
+    );
+
+    let width = if composite { 2 } else { 1 };
+    let stream = font
+        .get_deref(b"ToUnicode", doc)
+        .context("The embedded font does not include a ToUnicode character map")?
+        .as_stream()?;
+    ensure!(
+        !stream.dict.has(b"UseCMap"),
+        "Inherited ToUnicode maps are not supported"
+    );
+    let mut cmap = Vec::new();
+    append_plain(doc, stream, &mut cmap).context("Cannot decode ToUnicode map")?;
+    ensure!(cmap.len() <= 2 * 1024 * 1024, "ToUnicode map is too large");
+    let forward = parse_to_unicode(&cmap, width)?;
+
+    let mut cid_gids = Vec::new();
+    let remapped = if composite && actual.has(b"CIDToGIDMap") {
+        match actual.get_deref(b"CIDToGIDMap", doc)? {
+            Object::Name(name) if name == b"Identity" => false,
+            Object::Stream(stream) => {
+                append_plain(doc, stream, &mut cid_gids).context("Cannot decode CIDToGIDMap")?;
+                ensure!(
+                    cid_gids.len() <= 131_072 && cid_gids.len() % 2 == 0,
+                    "Invalid CIDToGIDMap length"
+                );
+                true
+            }
+            _ => bail!("Unsupported CIDToGIDMap"),
+        }
+    } else {
+        false
+    };
+
+    let (windows_table, direct, widths) = if composite {
+        (None, None, None)
+    } else {
+        let first = font.get_deref(b"FirstChar", doc)?.as_i64()?;
+        let last = font.get_deref(b"LastChar", doc)?.as_i64()?;
+        let widths = font.get_deref(b"Widths", doc)?.as_array()?;
+        ensure!(
+            first >= 0
+                && last >= first
+                && last <= 255
+                && widths.len() == (last - first + 1) as usize,
+            "Invalid simple font character widths"
+        );
+        let tables = face
+            .tables()
+            .cmap
+            .context("Embedded simple font lacks a glyph cmap")?
+            .subtables;
+        let flags = descriptor.get_deref(b"Flags", doc)?.as_i64()?;
+        let positions = (0..tables.len())
+            .map(|n| tables.get(n).context("Invalid embedded cmap subtable"))
+            .collect::<Result<Vec<_>>>()?;
+        if name.is_some() {
+            ensure!(flags & 4 == 0, "Symbolic WinAnsi fonts are not supported");
+            let mut candidates = positions
+                .into_iter()
+                .filter(|t| t.platform_id == PlatformId::Windows && t.encoding_id == 1);
+            let win = candidates
+                .next()
+                .context("WinAnsi font lacks an explicit Windows Unicode glyph cmap")?;
+            ensure!(candidates.next().is_none(), "Ambiguous font glyph cmap");
+            (
+                Some(simple_table(doc, b"WinAnsiEncoding")?),
+                Some(win),
+                Some((first as u16, widths)),
+            )
+        } else {
+            // With a symbolic font containing only the Macintosh (1, 0) cmap,
+            // PDF readers use the one-byte PDF code directly as its cmap input.
+            // This is how ReportLab embeds custom re-encoded TTF subsets.
+            ensure!(
+                flags & 4 != 0
+                    && flags & 32 == 0
+                    && positions.len() == 1
+                    && positions[0].platform_id == PlatformId::Macintosh
+                    && positions[0].encoding_id == 0,
+                "Unsupported symbolic TrueType cmap"
+            );
+            (None, Some(positions[0]), Some((first as u16, widths)))
+        }
+    };
+
+    let mut inverse = HashMap::new();
+    let mut has_outline = HashMap::new();
+    for (&code, text) in &forward {
+        let mut chars = text.chars();
+        let Some(ch) = chars.next().filter(|c| !c.is_control() && *c != '\u{FFFD}') else {
+            continue;
+        };
+        if chars.next().is_some() {
+            continue; // Search can read ligatures; never synthesize them.
+        }
+        let gid = if let Some(table) = direct {
+            let (first, widths) = widths.unwrap();
+            let Some(glyph_width) = code.checked_sub(first).and_then(|i| widths.get(i as usize))
+            else {
+                continue;
+            };
+            let (_, glyph_width) = doc.dereference(glyph_width)?;
+            if !matches!(glyph_width, Object::Integer(n) if *n >= 0)
+                && !matches!(glyph_width, Object::Real(n) if n.is_finite() && *n >= 0.0)
+            {
+                continue;
+            }
+            if let Some(win) = windows_table {
+                if win[code as usize] != Some(ch) {
+                    continue; // Display encoding and searchable text disagree.
+                }
+                table.glyph_index(ch as u32)
+            } else {
+                table.glyph_index(code.into())
+            }
+        } else if remapped {
+            let offset = code as usize * 2;
+            cid_gids
+                .get(offset..offset + 2)
+                .map(|b| GlyphId(u16::from_be_bytes([b[0], b[1]])))
+        } else {
+            Some(GlyphId(code))
+        };
+        let Some(gid) = gid.filter(|g| g.0 > 0 && g.0 < face.number_of_glyphs()) else {
+            continue;
+        };
+        if composite && face.glyph_index(ch).is_some_and(|actual| actual != gid) {
+            continue; // An available independent Unicode cmap contradicts ToUnicode.
+        }
+        if !*has_outline
+            .entry(gid.0)
+            .or_insert_with(|| face.glyph_bounding_box(gid).is_some())
+            && !(ch.is_whitespace() && face.glyph_hor_advance(gid).is_some_and(|w| w > 0))
+        {
+            continue;
+        }
+        inverse
+            .entry(ch)
+            .and_modify(|v| *v = None)
+            .or_insert(Some(code));
+    }
+    Ok(Encoding {
+        width,
+        forward,
+        inverse,
+        embedded: true,
+    })
+}
+
+// Parse the declarative subset of ToUnicode CMaps used by PDF text extraction;
+// never run PostScript. Ambiguous, inherited, or differently sized code spaces
+// are not accepted. Invalid unused Unicode destinations are left unmapped.
+fn parse_to_unicode(data: &[u8], width: usize) -> Result<HashMap<u16, String>> {
+    let size = 1_usize << (width * 8);
+    let mut lexer = Lexer::new(data);
+    let mut forward = HashMap::new();
+    let mut mapped_bytes = 0_usize;
+    let mut remember = |code, text: Option<String>| -> Result<()> {
+        if let Some(text) = text {
+            mapped_bytes += text.len();
+            ensure!(
+                mapped_bytes <= 2 * 1024 * 1024,
+                "Expanded ToUnicode map is too large"
+            );
+            forward.insert(code, text);
+        }
+        Ok(())
+    };
+    let mut in_space = vec![false; size];
+    let mut visited = vec![false; size];
+    let (mut opened, mut closed, mut previous_count) = (false, false, None);
+    while let Some(token) = lexer.next(0)? {
+        let TokenKind::Atom(op) = token.kind else {
+            if let TokenKind::Name(name) = token.kind {
+                ensure!(
+                    !matches!(
+                        name.as_slice(),
+                        b"begincmap"
+                            | b"endcmap"
+                            | b"beginbfchar"
+                            | b"endbfchar"
+                            | b"beginbfrange"
+                            | b"endbfrange"
+                            | b"begincodespacerange"
+                            | b"endcodespacerange"
+                            | b"usecmap"
+                    ),
+                    "Unexpected ToUnicode operator name"
+                );
+            }
+            previous_count = None;
+            continue;
+        };
+
+        if number(op) {
+            previous_count = std::str::from_utf8(op)?.parse::<usize>().ok();
+            continue;
+        }
+        match op {
+            b"begincmap" => {
+                ensure!(!opened, "Multiple ToUnicode CMaps");
+                opened = true;
+            }
+            b"endcmap" => {
+                ensure!(opened && !closed, "Unexpected endcmap");
+                closed = true;
+            }
+            b"begincodespacerange" | b"beginbfchar" | b"beginbfrange" => {
+                ensure!(opened && !closed, "ToUnicode entries outside CMap");
+                let count = previous_count
+                    .filter(|n| *n <= size)
+                    .context("Invalid ToUnicode entry count")?;
+                for _ in 0..count {
+                    let start = cmap_source(lexer.cmap_token()?, data, width)?;
+                    let end = if op == b"beginbfchar" {
+                        start
+                    } else {
+                        cmap_source(lexer.cmap_token()?, data, width)?
+                    };
+                    ensure!(start <= end, "Reversed ToUnicode range");
+                    if op == b"begincodespacerange" {
+                        for value in &mut in_space[start as usize..=end as usize] {
+                            ensure!(!*value, "Overlapping ToUnicode code spaces");
+                            *value = true;
+                        }
+                        continue;
+                    }
+                    for value in &mut visited[start as usize..=end as usize] {
+                        ensure!(!*value, "Overlapping ToUnicode character mappings");
+                        *value = true;
+                    }
+
+                    let target = lexer.cmap_token()?;
+                    if let TokenKind::Array(items) = target.kind {
+                        ensure!(
+                            op == b"beginbfrange" && items.len() == (end - start) as usize + 1,
+                            "Invalid ToUnicode range array"
+                        );
+                        for (code, token) in (start..=end).zip(items) {
+                            remember(
+                                code,
+                                cmap_hex(token, data)?.as_deref().and_then(cmap_target),
+                            )?;
+                        }
+                    } else if let Some(mut base) = cmap_hex(target, data)? {
+                        if base.is_empty() {
+                            continue;
+                        }
+                        let last_index = base.len() - 1;
+                        let last_byte = base[last_index];
+                        for code in start..=end {
+                            // ISO 32000-1 §9.10.3: only the last byte increments;
+                            // it must not overflow. Some writers emit an overlong
+                            // range. Its remainder cannot safely be interpreted.
+                            let value = u16::from(last_byte) + (code - start);
+                            if value > 255 {
+                                break;
+                            }
+                            base[last_index] = value as u8;
+                            remember(code, cmap_target(&base))?;
+                        }
+                    }
+                }
+                let end = lexer.cmap_token()?;
+                let marker: &[u8] = match op {
+                    b"beginbfchar" => b"endbfchar",
+                    b"beginbfrange" => b"endbfrange",
+                    _ => b"endcodespacerange",
+                };
+                ensure!(
+                    matches!(end.kind, TokenKind::Atom(name) if name == marker),
+                    "Invalid ToUnicode block ending"
+                );
+            }
+            b"findresource" | b"begin" | b"end" | b"def" | b"dict" | b"dup" | b"CMapName"
+            | b"currentdict" | b"defineresource" | b"pop" | b"readonly" | b"true" | b"false" => {}
+            _ => bail!(
+                "Unsupported ToUnicode CMap operator {}",
+                String::from_utf8_lossy(op)
+            ),
+        }
+        previous_count = None;
+    }
+    ensure!(
+        closed && !forward.is_empty(),
+        "Empty or incomplete ToUnicode CMap"
+    );
+    ensure!(
+        visited
+            .iter()
+            .zip(in_space)
+            .all(|(&is_mapped, in_space)| !is_mapped || in_space),
+        "ToUnicode mapping is outside its code space"
+    );
+    Ok(forward)
+}
+
+fn cmap_source(token: Token<'_>, data: &[u8], width: usize) -> Result<u16> {
+    let code = cmap_hex(token, data)?.context("Invalid hex code in ToUnicode CMap")?;
+    ensure!(
+        code.len() == width,
+        "ToUnicode codes do not match this font's code width"
+    );
+    Ok(if width == 1 {
+        code[0].into()
+    } else {
+        u16::from_be_bytes([code[0], code[1]])
+    })
+}
+
+fn cmap_hex(token: Token<'_>, data: &[u8]) -> Result<Option<Vec<u8>>> {
+    let TokenKind::Text(decoded) = token.kind else {
+        bail!("Expected a ToUnicode hex string");
+    };
+    ensure!(
+        data[token.range.start] == b'<',
+        "Expected a ToUnicode hex string"
+    );
+    // A PDF content hex string can have an odd digit count, but a CMap's
+    // character codes and UTF-16 destinations require complete bytes.
+    Ok((data[token.range].iter().filter(|&&b| !is_space(b)).count() % 2 == 0).then_some(decoded))
+}
+
+fn cmap_target(bytes: &[u8]) -> Option<String> {
+    let (units, trailing) = bytes.as_chunks::<2>();
+    if units.is_empty() || !trailing.is_empty() || bytes.len() > 512 {
+        return None;
+    }
+    let text = char::decode_utf16(units.iter().copied().map(u16::from_be_bytes))
+        .collect::<std::result::Result<String, _>>()
+        .ok()?;
+    (!text.contains('\0') && !text.starts_with('\u{FEFF}')).then_some(text)
+}
+
+fn scan_text(
+    doc: &Document,
+    resources: Option<&Dictionary>,
+    data: &[u8],
+    cache: &mut FontCache,
+) -> Result<Vec<Segment>> {
     let mut lexer = Lexer::new(data);
     let mut state = State {
         font: None,
@@ -462,6 +933,8 @@ fn scan_text(doc: &Document, resources: Option<&Dictionary>, data: &[u8]) -> Res
     let mut in_text = false;
     let mut args = Vec::new();
     let mut segments = Vec::new();
+    let mut decoded_bytes = MAX_PAGE_CONTENT;
+    let mut page_fonts = HashMap::<Vec<u8>, Rc<Encoding>>::new();
     while let Some(token) = lexer.next(0)? {
         let TokenKind::Atom(op) = token.kind else {
             args.push(token);
@@ -533,7 +1006,13 @@ fn scan_text(doc: &Document, resources: Option<&Dictionary>, data: &[u8]) -> Res
                     .font
                     .as_deref()
                     .context("PDF text has no font selected")?;
-                let encoding = font_encoding(doc, resources, font)?;
+                let encoding = if let Some(known) = page_fonts.get(font) {
+                    Rc::clone(known)
+                } else {
+                    let known = font_encoding(doc, resources, font, cache)?;
+                    page_fonts.insert(font.to_vec(), Rc::clone(&known));
+                    known
+                };
                 if op == b"TJ" {
                     ensure!(args.len() == 1, "Invalid PDF TJ operand");
                     let TokenKind::Array(members) = args.pop().unwrap().kind else {
@@ -541,7 +1020,7 @@ fn scan_text(doc: &Document, resources: Option<&Dictionary>, data: &[u8]) -> Res
                     };
                     for member in members {
                         if !member.is_number() {
-                            add_segment(member, encoding, &mut segments)?;
+                            add_segment(member, &encoding, &mut segments, &mut decoded_bytes)?;
                         }
                     }
                 } else {
@@ -553,7 +1032,12 @@ fn scan_text(doc: &Document, resources: Option<&Dictionary>, data: &[u8]) -> Res
                             || (op != b"\"" && args.len() == 1),
                         "Invalid PDF text-show operand"
                     );
-                    add_segment(args.pop().unwrap(), encoding, &mut segments)?;
+                    add_segment(
+                        args.pop().unwrap(),
+                        &encoding,
+                        &mut segments,
+                        &mut decoded_bytes,
+                    )?;
                 }
             }
             b"BI" | b"ID" | b"EI" => bail!("Inline images prevent a safe edit of this page"),
@@ -582,7 +1066,12 @@ fn scan_text(doc: &Document, resources: Option<&Dictionary>, data: &[u8]) -> Res
     Ok(segments)
 }
 
-fn add_segment(token: Token<'_>, encoding: Encoding, segments: &mut Vec<Segment>) -> Result<()> {
+fn add_segment(
+    token: Token<'_>,
+    encoding: &Rc<Encoding>,
+    segments: &mut Vec<Segment>,
+    budget: &mut usize,
+) -> Result<()> {
     let TokenKind::Text(bytes) = token.kind else {
         bail!("Invalid PDF text string");
     };
@@ -591,10 +1080,36 @@ fn add_segment(token: Token<'_>, encoding: Encoding, segments: &mut Vec<Segment>
             segments.len() < 262_144,
             "PDF page has too many text strings"
         );
+        ensure!(
+            bytes.len() % encoding.width == 0,
+            "Incomplete encoded PDF character"
+        );
+        let mut utf8_offsets = Vec::with_capacity(bytes.len() / encoding.width + 1);
+        let mut text = String::new();
+        utf8_offsets.push(0);
+        for chunk in bytes.chunks_exact(encoding.width) {
+            let code = if chunk.len() == 1 {
+                chunk[0].into()
+            } else {
+                u16::from_be_bytes([chunk[0], chunk[1]])
+            };
+            let decoded = match encoding.forward.get(&code) {
+                Some(s) => s.as_str(),
+                None if !encoding.embedded => "\0", // Undefined legacy character; never matches a query.
+                None => bail!("Missing or invalid ToUnicode mapping for character code {code:04X}"),
+            };
+            *budget = budget
+                .checked_sub(decoded.len())
+                .context("Decoded PDF text is too large")?;
+            text.push_str(decoded);
+            utf8_offsets.push(text.len() as u32);
+        }
         segments.push(Segment {
             range: token.range,
             bytes,
-            encoding,
+            encoding: Rc::clone(encoding),
+            text,
+            utf8_offsets,
         });
     }
     Ok(())
@@ -631,20 +1146,20 @@ impl<'a> Pattern<'a> {
     fn spans_segments(&self, segments: &[Segment], with_space: bool) -> bool {
         let (mut n, mut previous_space) = (0, true);
         for s in segments {
-            let first_space = s.bytes[0] == b' ';
+            let first_space = s.text.starts_with(' ');
             if with_space && !previous_space && !first_space {
                 n = self.advance(n, b' ');
                 if n == self.bytes.len() {
                     return true;
                 }
             }
-            for (i, &byte) in s.bytes.iter().enumerate() {
-                n = self.advance(n, s.encoding.ascii_or_null(byte));
+            for (i, byte) in s.text.bytes().enumerate() {
+                n = self.advance(n, byte);
                 if n == self.bytes.len() && i + 1 < n {
                     return true;
                 }
             }
-            previous_space = s.bytes.last() == Some(&b' ');
+            previous_space = s.text.ends_with(' ');
         }
         false
     }
@@ -696,6 +1211,10 @@ impl<'a> Lexer<'a> {
             at: 0,
             tokens: 0,
         }
+    }
+
+    fn cmap_token(&mut self) -> Result<Token<'a>> {
+        self.next(0)?.context("Incomplete ToUnicode CMap")
     }
 
     fn next(&mut self, depth: usize) -> Result<Option<Token<'a>>> {
@@ -1038,7 +1557,7 @@ mod tests {
                 "Unterminated",
             ),
             (b"BT /F1 12 Tf (Foo) Tj ET BI", "Foo", "X", "Inline"),
-            (b"BT /F1 12 Tf (Foo) Tj ET", "Foo", "Foo's", "apostrophe"),
+            (b"BT /F1 12 Tf (Foo) Tj ET", "Foo", "Foo Ж", "U+0416"),
             (b"BT /F1 12 Tf (Foo) Tj ET", "Nu", "X", "No editable match"),
         ];
         for &(content, query, replacement, message) in failures {
@@ -1053,6 +1572,52 @@ mod tests {
         let err = replace_text(&input, &output, "Foo", "X", &[]).unwrap_err();
         assert!(format!("{err:#}").contains("font encoding"));
         assert!(!output.exists());
+        Ok(())
+    }
+
+    #[test]
+    fn unicode_maps_respect_code_width_utf16_and_range_boundaries() -> Result<()> {
+        let data = b"begincmap
+            1 begincodespacerange <0000> <ffff> endcodespacerange
+            2 beginbfchar <0010> <d83dde00> <0011> <00660069> endbfchar
+            2 beginbfrange <0020> <0022> [<00e9> <03a9> <6d77>]
+            <0030> <0032> <00ff> endbfrange
+            endcmap";
+        let map = parse_to_unicode(data, 2)?;
+        assert_eq!(map[&0x10], "😀");
+        assert_eq!(map[&0x11], "fi");
+        assert_eq!([&map[&0x20], &map[&0x21], &map[&0x22]], ["é", "Ω", "海"]);
+        assert_eq!(map[&0x30], "ÿ");
+        assert!(!map.contains_key(&0x31), "Last-byte overflow is undefined");
+        assert!(parse_to_unicode(data, 1).is_err());
+        let colliding = data.repeat(2);
+        assert!(parse_to_unicode(&colliding, 2).is_err());
+        assert!(parse_to_unicode(b"begincmap usecmap endcmap", 2).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn unicode_text_respects_glyph_edges() -> Result<()> {
+        let encoding = Rc::new(Encoding {
+            width: 2,
+            forward: HashMap::from([(10, "fi".into()), (12, "é".into()), (13, "😀".into())]),
+            inverse: HashMap::from([('é', Some(12)), ('😀', Some(13)), ('x', None)]),
+            embedded: true,
+        });
+        let mut segments = Vec::new();
+        let mut budget = 100;
+        let mut lexer = Lexer::new(b"<000a000c> <000d>");
+        for _ in 0..2 {
+            add_segment(lexer.cmap_token()?, &encoding, &mut segments, &mut budget)?;
+        }
+        assert_eq!(&segments[0].text, "fié");
+        assert_eq!(segments[0].source_offset(2)?, 2);
+        assert_eq!(segments[0].source_offset(4)?, 4);
+        assert!(segments[0].source_offset(1).is_err());
+        assert!(Pattern::new("é😀".as_bytes()).spans_segments(&segments, false));
+        assert_eq!(encoding.encode("😀é")?, [0, 13, 0, 12]);
+        assert!(encoding.encode("Ж").is_err());
+        assert!(encoding.encode("x").is_err());
         Ok(())
     }
 
