@@ -22,7 +22,7 @@ The installer and app are unsigned, so Windows may show a warning. Only use a bu
 
 The installer does not download or bundle any of these. Add them only for the features you need:
 
-- **Poppler:** Put `pdfinfo`, `pdftoppm`, and `pdftotext` on PATH for PDF previews, rendering, comparison, redaction, and text extraction.
+- **Poppler:** Put `pdfinfo`, `pdftoppm`, and `pdftotext` on PATH for page organizer thumbnails, editor preview fallback, PDF rendering, comparison, redaction, and text extraction.
 - **LibreOffice:** Put its program directory (which contains `soffice`) on PATH for DOCX/PPTX-to-PDF. XLSX-to-PDF uses an in-app, simplified spreadsheet layout and does not need LibreOffice.
 - **OCRmyPDF and Tesseract:** Install both, the language packs you need, and any dependencies required by your OCRmyPDF installation. Keep the commands on PATH for searchable OCR output.
 
@@ -37,6 +37,24 @@ cargo test
 ```
 
 To package the installer natively on Windows x64, install Rust and MSVC Build Tools, then run `./packaging/build-windows.ps1` in PowerShell.
+
+## Desktop workspace
+
+At the top of **Home**, **Quick tools** offers shortcuts to common tasks. Choose **Open PDF** or **Edit PDF**, or drop a single PDF into the window, to open the document workspace without running a tool.
+
+**Recent files** sits below Quick tools. Select a document card to reopen it, or **Manage history** to view, forget, or clear up to 12 paths stored on this device. Home shows up to six cards, with filenames and their immediate folders. First-page thumbnails come only from pages already opened in the editor during the current session. Other cards use a file-type cover. The history does not store document contents.
+
+### Edit a PDF and save a copy
+
+1. Use the document toolbar to switch between **Edit**, **Organize**, **Convert**, **View**, and **Protect**. **View** displays a read-only page preview; you cannot type directly onto the PDF.
+2. Choose **Edit → Find & Replace**, enter the exact, case-sensitive text and its replacement, and optionally limit it to selected pages. It cannot edit scans, outlined text, or unsupported fonts. For page order, choose **Organize → Organize pages**, then drag thumbnails or use the move controls. Undo and Redo apply to the pending order.
+3. Under **Save a copy**, choose a new filename and run the selected command, such as **Replace text**. The Clerk never overwrites the original or an existing output. After saving, switch from **Original** to **Saved copy** in the preview to check the result when available.
+
+On Windows, the editor tries the built-in PDF renderer for supported, unencrypted PDFs up to 128 MiB. It falls back to Poppler if needed. Previewing is optional: if neither renderer can display the PDF, the edit controls are still available.
+
+In a batch, **Cancel** stops new work and discards the active result if it has not been published. Completed files stay in place.
+
+The desktop app uses a clean, light workspace and keeps the supplied Clerk mark. [Impeccable’s product UI guidance](https://github.com/pbakaus/impeccable) informed the design; it is not a runtime dependency.
 
 ## Tools
 
@@ -75,12 +93,6 @@ OCR can add a searchable layer to scans, but it does not turn them into reliably
 Keep source documents and inspect exported files before relying on them. Edit only unsigned copies. Page selection and merging produce page-only documents, not full copies of metadata, bookmarks, attachments, or forms. Review Excel PDFs before sharing: hidden rows or columns in visible sheets can be included. Only use trusted Office inputs: LibreOffice runs in a fresh profile, not a network sandbox.
 
 Image compression produces no output when the limit cannot be met with the chosen format and resize settings. Formats such as PNG and WebP use lossless encoding here; a smaller resolution may be needed to meet a tight cap. If the unchanged original already fits, its metadata can remain. Plain-background removal is color-based, not an AI cutout tool for complex scenes.
-
-## Interface
-
-The light desktop workspace uses warm paper, dark ink text, and ink-blue accents. The app mark uses the original supplied artwork: a folded paper sheet and C on an ink-blue tile. Its grouped tool rail, file queue, and single primary action keep the current task in view. The design pass used [Impeccable’s product UI guidance](https://github.com/pbakaus/impeccable); Impeccable is not a runtime dependency.
-
-Drop files anywhere inside the app window. **Recent files** in the sidebar can reopen up to 12 locally stored input paths without running a tool, and you can clear the list. Use **Organize pages** to preview thumbnails and reorder them by dragging or using the move controls. Undo and Redo apply to the pending page order before export. The Clerk always saves document and image results as new files; it does not overwrite inputs or existing outputs. In a batch, Cancel stops new work and discards the active result if it has not been published; completed files stay in place.
 
 ## CLI examples
 

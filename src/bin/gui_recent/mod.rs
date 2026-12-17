@@ -11,13 +11,15 @@ use std::{
 
 use anyhow::{ensure, Context, Result};
 use eframe::egui::{
-    self, vec2, Align, Button, Frame, Label, Layout, RichText, ScrollArea, Stroke, Ui,
+    self, pos2, vec2, Align, Align2, Button, Color32, FontId, Frame, Label, Layout, Rect, RichText,
+    ScrollArea, Sense, Stroke, StrokeKind, TextureHandle, Ui,
 };
 use tempfile::NamedTempFile;
 
-use super::{ACCENT, ERROR, INK, LINE, MUTED, SHEET};
+use super::{ACCENT, ERROR, INK, LINE, MUTED, SELECTED, SHEET};
 
 const LIMIT: usize = 12;
+const HOME_LIMIT: usize = 6;
 const MAX_PATH_LEN: usize = 16 * 1024;
 const MAX_FILE_LEN: usize = MAGIC.len() + 1 + LIMIT * (4 + MAX_PATH_LEN);
 const MAGIC: &[u8] = b"The Clerk recent files\x01";
@@ -291,6 +293,7 @@ struct Worker {
 pub(super) struct RecentFiles {
     worker: Option<Worker>,
     entries: Vec<PathBuf>,
+    previews: Vec<(PathBuf, TextureHandle)>,
     visible: bool,
     loading: bool,
     checking: bool,
@@ -368,6 +371,12 @@ impl RecentFiles {
                 Ok(snapshot) => {
                     self.loading = false;
                     self.entries = snapshot.entries;
+                    self.previews.retain(|(path, _)| {
+                        self.entries
+                            .iter()
+                            .take(HOME_LIMIT)
+                            .any(|file| same_path(file, path))
+                    });
                     self.persistent = snapshot.persistent;
                     if let Some(notice) = snapshot.notice {
                         self.notice = Some(notice);
@@ -424,6 +433,127 @@ impl RecentFiles {
             self.visible = true;
         }
         ui.add_space(7.0);
+    }
+
+    /// Store a texture the editor already created for the first Original
+    /// page of an explicitly opened PDF. Home never reads the file itself.
+    pub(super) fn remember_page_preview(&mut self, path: &Path, image: &TextureHandle) {
+        let Some(file) = self
+            .entries
+            .iter()
+            .take(HOME_LIMIT)
+            .find(|file| same_path(file, path))
+        else {
+            return;
+        };
+        if image.size().iter().any(|side| *side == 0 || *side > 1024) {
+            return;
+        }
+        if let Some((_, previous)) = self
+            .previews
+            .iter_mut()
+            .find(|(known, _)| same_path(known, file))
+        {
+            if previous.id() != image.id() {
+                *previous = image.clone();
+            }
+        } else if self.previews.len() < HOME_LIMIT {
+            self.previews.push((file.clone(), image.clone()));
+        }
+    }
+
+    pub(super) fn home_section(&mut self, ui: &mut Ui, can_open: bool) {
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Recent files").size(20.0).strong().color(INK));
+            if self.worker.is_some() && !self.entries.is_empty() {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if ui
+                        .button(RichText::new("Manage history").color(ACCENT))
+                        .on_hover_text("View, forget, or clear recent paths on this device")
+                        .clicked()
+                    {
+                        self.visible = true;
+                    }
+                });
+            }
+        });
+        ui.add_space(6.0);
+        if self.loading || self.checking {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label(
+                    RichText::new(if self.loading {
+                        "Loading file history…"
+                    } else {
+                        "Checking this file…"
+                    })
+                    .small()
+                    .color(MUTED),
+                );
+            });
+        }
+        if let Some(issue) = self.issue {
+            ui.label(RichText::new(issue).small().color(ERROR));
+        }
+        if self.entries.is_empty() {
+            if !self.loading && self.issue.is_none() {
+                Frame::new()
+                    .fill(SHEET)
+                    .stroke(Stroke::new(1.0_f32, LINE))
+                    .corner_radius(9)
+                    .inner_margin(13)
+                    .show(ui, |ui| {
+                        ui.set_min_width(ui.available_width());
+                        ui.label(RichText::new("No recent files yet.").color(INK));
+                        ui.label(
+                            RichText::new("Open a file to see it here.")
+                                .small()
+                                .color(MUTED),
+                        );
+                    });
+            }
+            return;
+        }
+
+        let width = ui.available_width();
+        let columns = if width >= 510.0 {
+            3
+        } else if width >= 318.0 {
+            2
+        } else {
+            1
+        };
+        let gap = ui.spacing().item_spacing.x;
+        let card_width = ((width - gap * (columns - 1) as f32) / columns as f32).floor();
+        let ready = can_open && !self.checking && self.worker.is_some();
+        let paths = &self.entries[..self.entries.len().min(HOME_LIMIT)];
+        let mut selected = None;
+        ui.add_enabled_ui(ready, |ui| {
+            for row in paths.chunks(columns) {
+                ui.horizontal(|ui| {
+                    for path in row {
+                        let thumbnail = self
+                            .previews
+                            .iter()
+                            .find_map(|(file, image)| same_path(file, path).then_some(image));
+                        ui.push_id(path, |ui| {
+                            if recent_card(ui, path, thumbnail, card_width).clicked() {
+                                selected = Some(path.clone());
+                            }
+                        });
+                    }
+                });
+            }
+        });
+        if let Some(path) = selected {
+            self.request_open(path);
+        }
+    }
+
+    fn request_open(&mut self, path: PathBuf) {
+        if self.send(Request::Open(path)) {
+            self.checking = true;
+        }
     }
 
     pub(super) fn show(&mut self, ctx: &egui::Context, can_open: bool) {
@@ -507,17 +637,310 @@ impl RecentFiles {
             });
         self.visible = visible;
         if let Some(command) = picked {
-            let opening = matches!(command, Request::Open(_));
-            if self.send(command) && opening {
-                self.checking = true;
+            match command {
+                Request::Open(path) => self.request_open(path),
+                other => {
+                    self.send(other);
+                }
             }
         }
     }
 }
 
+fn recent_card(
+    ui: &mut Ui,
+    path: &Path,
+    thumbnail: Option<&TextureHandle>,
+    width: f32,
+) -> egui::Response {
+    let preview_h = (width * 0.52).clamp(78.0, 105.0);
+    let height = preview_h + 48.0;
+    let (rect, response) = ui.allocate_exact_size(vec2(width, height), Sense::click());
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let folder = path
+        .parent()
+        .and_then(Path::file_name)
+        .map(|part| part.to_string_lossy())
+        .unwrap_or_else(|| "Root folder".into());
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(
+            egui::WidgetType::Button,
+            ui.is_enabled(),
+            format!("Open {name}"),
+        )
+    });
+    if ui.is_rect_visible(rect) {
+        let highlighted = response.hovered() || response.has_focus();
+        let border = if highlighted { ACCENT } else { LINE };
+        let painter = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
+        painter.rect(
+            rect,
+            9,
+            SHEET,
+            Stroke::new(
+                if response.has_focus() {
+                    2.0_f32
+                } else {
+                    1.0_f32
+                },
+                border,
+            ),
+            StrokeKind::Inside,
+        );
+        let stage = Rect::from_min_size(
+            rect.min + vec2(7.0, 7.0),
+            vec2(width - 14.0, preview_h - 7.0),
+        );
+        painter.rect_filled(stage, 6, Color32::from_rgb(242, 246, 251));
+        if let Some(image) = thumbnail {
+            let size = image.size_vec2();
+            let fit = ((stage.width() - 18.0).max(1.0) / size.x)
+                .min((stage.height() - 12.0).max(1.0) / size.y);
+            let document = Rect::from_center_size(stage.center(), size * fit);
+            painter.rect_filled(
+                document.translate(vec2(1.0, 2.0)),
+                2,
+                Color32::from_black_alpha(18),
+            );
+            painter.image(
+                image.id(),
+                document,
+                Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
+                Color32::WHITE,
+            );
+            painter.rect_stroke(document, 2, Stroke::new(1.0_f32, LINE), StrokeKind::Outside);
+        } else {
+            let kind: String = path
+                .extension()
+                .and_then(|part| part.to_str())
+                .unwrap_or("file")
+                .chars()
+                .take(5)
+                .collect::<String>()
+                .to_ascii_uppercase();
+            let cover = Rect::from_center_size(stage.center(), vec2(44.0, 54.0));
+            painter.rect_filled(
+                cover.translate(vec2(1.0, 2.0)),
+                4,
+                Color32::from_black_alpha(14),
+            );
+            painter.rect(
+                cover,
+                4,
+                Color32::WHITE,
+                Stroke::new(1.0_f32, LINE),
+                StrokeKind::Inside,
+            );
+            let badge = Rect::from_center_size(cover.center() + vec2(0.0, 4.0), vec2(37.0, 19.0));
+            painter.rect_filled(badge, 4, SELECTED);
+            painter.text(
+                badge.center(),
+                Align2::CENTER_CENTER,
+                kind,
+                FontId::monospace(10.0),
+                ACCENT,
+            );
+            let row = cover.left_top() + vec2(9.0, 11.0);
+            painter.line_segment([row, row + vec2(17.0, 0.0)], Stroke::new(1.4_f32, LINE));
+        }
+        let x = rect.left() + 10.0;
+        let text_width = (width - 35.0).max(36.0);
+        for (offset, text, size, color) in [
+            (7.0, name.into_owned(), 13.5, INK),
+            (26.0, folder.into_owned(), 11.5, MUTED),
+        ] {
+            let mut job =
+                egui::text::LayoutJob::simple(text, FontId::proportional(size), color, text_width);
+            job.wrap.max_rows = 1;
+            job.wrap.break_anywhere = true;
+            painter.galley(
+                pos2(x, rect.top() + preview_h + offset),
+                painter.layout_job(job),
+                color,
+            );
+        }
+        let arrow = pos2(rect.right() - 12.0, rect.bottom() - 24.0);
+        painter.add(egui::Shape::line(
+            vec![arrow - vec2(4.0, 4.0), arrow, arrow + vec2(-4.0, 4.0)],
+            Stroke::new(1.35_f32, if highlighted { ACCENT } else { MUTED }),
+        ));
+    }
+    response
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(path.display().to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn home_frame(
+        ctx: &egui::Context,
+        recent: &mut RecentFiles,
+        input: egui::RawInput,
+    ) -> egui::FullOutput {
+        ctx.run(input, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| recent.home_section(ui, true));
+        })
+    }
+
+    #[test]
+    fn home_history_shows_a_bounded_preview_and_uses_async_open() {
+        let (requests_tx, requests_rx) = mpsc::sync_channel(1);
+        let (snapshots_tx, snapshots_rx) = mpsc::channel();
+        let mut recent = RecentFiles {
+            worker: Some(Worker {
+                tx: requests_tx,
+                rx: snapshots_rx,
+            }),
+            persistent: true,
+            ..RecentFiles::default()
+        };
+        let ctx = egui::Context::default();
+        let default_input = || egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                vec2(490.0, 600.0),
+            )),
+            ..Default::default()
+        };
+        let empty = home_frame(&ctx, &mut recent, default_input());
+        assert!(empty.shapes.iter().any(|shape| matches!(&shape.shape,
+            egui::Shape::Text(text) if text.galley.text() == "No recent files yet."
+        )));
+
+        recent.entries = (1..=7)
+            .map(|n| PathBuf::from(format!("/private-parent/forms/input-{n}.pdf")))
+            .collect();
+        let preview = ctx.load_texture(
+            "synthetic PDF preview",
+            egui::ColorImage::new([12, 16], Color32::WHITE),
+            egui::TextureOptions::LINEAR,
+        );
+        let first = recent.entries[0].clone();
+        recent.remember_page_preview(&first, &preview);
+        let seventh = recent.entries[6].clone();
+        recent.remember_page_preview(&seventh, &preview);
+        assert_eq!(recent.previews.len(), 1);
+
+        let frame = home_frame(&ctx, &mut recent, default_input());
+        assert!(
+            frame.shapes.iter().any(|shape| matches!(&shape.shape,
+                egui::Shape::Mesh(mesh) if mesh.texture_id == preview.id()
+            )),
+            "Home should display the existing editor texture"
+        );
+        let mut filenames = Vec::new();
+        let mut cover_click = None;
+        let mut shown_folders = 0;
+        for shape in &frame.shapes {
+            if let egui::Shape::Text(text) = &shape.shape {
+                assert!(!text.galley.text().contains("private-parent"));
+                match text.galley.text() {
+                    "forms" => shown_folders += 1,
+                    name if name.starts_with("input-") => {
+                        if cover_click.is_none() {
+                            cover_click =
+                                Some(text.visual_bounding_rect().center() - vec2(0.0, 42.0));
+                        }
+                        filenames.push(name);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        assert_eq!(
+            filenames,
+            [
+                "input-1.pdf",
+                "input-2.pdf",
+                "input-3.pdf",
+                "input-4.pdf",
+                "input-5.pdf",
+                "input-6.pdf"
+            ]
+        );
+        assert_eq!(shown_folders, HOME_LIMIT);
+        let pos = cover_click.expect("A recent cover should be visible");
+        let pointer = |pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let input = egui::RawInput {
+            events: vec![
+                egui::Event::PointerMoved(pos),
+                pointer(true),
+                pointer(false),
+            ],
+            ..default_input()
+        };
+        let _ = home_frame(&ctx, &mut recent, input);
+        assert!(recent.checking);
+        assert!(
+            matches!(requests_rx.try_recv(), Ok(Request::Open(path)) if path == recent.entries[0])
+        );
+        assert!(recent.poll(true).is_none());
+        snapshots_tx
+            .send(Snapshot {
+                entries: recent.entries.clone(),
+                persistent: true,
+                notice: None,
+                opened: Some(Ok(recent.entries[0].clone())),
+            })
+            .unwrap();
+        assert_eq!(recent.poll(true).as_ref(), recent.entries.first());
+        assert!(!recent.checking);
+        snapshots_tx
+            .send(Snapshot {
+                entries: Vec::new(),
+                persistent: true,
+                notice: None,
+                opened: Some(Err("That file was removed.")),
+            })
+            .unwrap();
+        assert!(recent.poll(true).is_none());
+        assert!(
+            recent.previews.is_empty(),
+            "Cleared history must evict the preview"
+        );
+    }
+
+    #[test]
+    fn focused_document_card_activates_on_enter() {
+        let ctx = egui::Context::default();
+        let path = Path::new("/fake/form.pdf");
+        let mut card = None;
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                card = Some(recent_card(ui, path, None, 180.0).id);
+            });
+        });
+        ctx.memory_mut(|mem| mem.request_focus(card.unwrap()));
+        let event = egui::Event::Key {
+            key: egui::Key::Enter,
+            physical_key: Some(egui::Key::Enter),
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let mut activated = false;
+        let _ = ctx.run(
+            egui::RawInput {
+                events: vec![event],
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let response = recent_card(ui, path, None, 180.0);
+                    assert!(response.has_focus());
+                    activated |= response.clicked();
+                });
+            },
+        );
+        assert!(activated);
+    }
 
     #[test]
     fn records_only_existing_inputs_and_caps_and_deduplicates_history() -> Result<()> {

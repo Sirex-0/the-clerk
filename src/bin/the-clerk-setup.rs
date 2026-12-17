@@ -42,13 +42,19 @@ mod launcher {
         self, vec2, Align, Button, Color32, Frame, Label, Layout, RichText, Stroke, Ui,
     };
 
-    const PAPER: Color32 = Color32::from_rgb(247, 244, 235);
-    const SHEET: Color32 = Color32::from_rgb(254, 252, 246);
-    const INK: Color32 = Color32::from_rgb(32, 39, 53);
-    const MUTED: Color32 = Color32::from_rgb(83, 96, 115);
-    const BLUE: Color32 = Color32::from_rgb(25, 61, 115);
-    const LINE: Color32 = Color32::from_rgb(217, 212, 201);
-    const ERROR: Color32 = Color32::from_rgb(160, 41, 30);
+    const CANVAS: Color32 = Color32::from_rgb(245, 247, 250);
+    const SHEET: Color32 = Color32::WHITE;
+    const INK: Color32 = Color32::from_rgb(28, 37, 51);
+    const MUTED: Color32 = Color32::from_rgb(84, 95, 112);
+    const BLUE: Color32 = Color32::from_rgb(28, 88, 216);
+    const BLUE_HOVER: Color32 = Color32::from_rgb(22, 73, 184);
+    const BLUE_ACTIVE: Color32 = Color32::from_rgb(18, 61, 145);
+    const HOVER: Color32 = Color32::from_rgb(235, 242, 255);
+    const SELECTED: Color32 = Color32::from_rgb(226, 237, 255);
+    const DISABLED: Color32 = Color32::from_rgb(229, 233, 239);
+    const LINE: Color32 = Color32::from_rgb(220, 226, 234);
+    const ERROR: Color32 = Color32::from_rgb(166, 36, 58);
+    const ERROR_FILL: Color32 = Color32::from_rgb(255, 241, 244);
 
     const SIZE: [f32; 2] = [550.0, 370.0];
 
@@ -132,12 +138,18 @@ mod launcher {
         ctx.set_theme(egui::Theme::Light);
         let mut colors = egui::Visuals::light();
         colors.override_text_color = Some(INK);
-        colors.panel_fill = PAPER;
+        colors.panel_fill = CANVAS;
+        colors.selection.bg_fill = SELECTED;
+        colors.selection.stroke = Stroke::new(1.0_f32, BLUE);
+        colors.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, LINE);
+        colors.widgets.inactive.bg_fill = SHEET;
         colors.widgets.inactive.weak_bg_fill = SHEET;
         colors.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, LINE);
-        colors.widgets.hovered.weak_bg_fill = Color32::from_rgb(231, 237, 247);
+        colors.widgets.hovered.bg_fill = HOVER;
+        colors.widgets.hovered.weak_bg_fill = HOVER;
         colors.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, BLUE);
-        colors.widgets.active.weak_bg_fill = Color32::from_rgb(225, 235, 251);
+        colors.widgets.active.bg_fill = SELECTED;
+        colors.widgets.active.weak_bg_fill = SELECTED;
         colors.widgets.active.bg_stroke = Stroke::new(1.0_f32, BLUE);
         colors.interact_cursor = Some(egui::CursorIcon::PointingHand);
         ctx.set_visuals(colors);
@@ -285,7 +297,7 @@ mod launcher {
             if let Some(error) = &self.error {
                 ui.add_space(8.0);
                 Frame::new()
-                    .fill(Color32::from_rgb(255, 239, 235))
+                    .fill(ERROR_FILL)
                     .corner_radius(7)
                     .inner_margin(10)
                     .show(ui, |ui| {
@@ -341,13 +353,14 @@ mod launcher {
                 .frame(
                     Frame::new()
                         .fill(SHEET)
+                        .stroke(Stroke::new(1.0_f32, LINE))
                         .inner_margin(egui::Margin::symmetric(26, 12)),
                 )
                 .show(ctx, |ui| self.footer(ui));
             egui::CentralPanel::default()
                 .frame(
                     Frame::new()
-                        .fill(PAPER)
+                        .fill(CANVAS)
                         .inner_margin(egui::Margin::symmetric(26, 24)),
                 )
                 .show(ctx, |ui| {
@@ -359,13 +372,9 @@ mod launcher {
     fn primary(ui: &mut Ui, text: &str, enabled: bool) -> egui::Response {
         ui.scope(|ui| {
             let widgets = &mut ui.visuals_mut().widgets;
-            widgets.inactive.weak_bg_fill = if enabled {
-                BLUE
-            } else {
-                Color32::from_rgb(226, 227, 228)
-            };
-            widgets.hovered.weak_bg_fill = Color32::from_rgb(25, 50, 88);
-            widgets.active.weak_bg_fill = Color32::from_rgb(17, 39, 69);
+            widgets.inactive.weak_bg_fill = if enabled { BLUE } else { DISABLED };
+            widgets.hovered.weak_bg_fill = BLUE_HOVER;
+            widgets.active.weak_bg_fill = BLUE_ACTIVE;
             let text = RichText::new(text).size(14.0).strong().color(if enabled {
                 Color32::WHITE
             } else {

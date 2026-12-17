@@ -18,16 +18,18 @@ use eframe::egui::{
 use rfd::FileDialog;
 
 mod gui_batch;
+mod gui_edit_workspace;
+mod gui_home;
 mod gui_organizer;
 mod gui_recent;
 
-const INK: Color32 = Color32::from_rgb(32, 39, 53);
-const MUTED: Color32 = Color32::from_rgb(83, 96, 115);
-const ACCENT: Color32 = Color32::from_rgb(25, 61, 115);
-const SELECTED: Color32 = Color32::from_rgb(225, 235, 251);
-const SHEET: Color32 = Color32::from_rgb(254, 252, 246);
-const CANVAS: Color32 = Color32::from_rgb(247, 244, 235);
-const LINE: Color32 = Color32::from_rgb(217, 212, 201);
+const INK: Color32 = Color32::from_rgb(24, 34, 48);
+const MUTED: Color32 = Color32::from_rgb(83, 98, 118);
+const ACCENT: Color32 = Color32::from_rgb(28, 88, 216);
+const SELECTED: Color32 = Color32::from_rgb(232, 240, 255);
+const SHEET: Color32 = Color32::WHITE;
+const CANVAS: Color32 = Color32::from_rgb(247, 249, 252);
+const LINE: Color32 = Color32::from_rgb(220, 228, 239);
 const ERROR: Color32 = Color32::from_rgb(160, 41, 30);
 // Rendered directly from the uploaded assets/the-clerk.svg. Both the window
 // icon and the in-app texture use this same bundled raster.
@@ -672,6 +674,13 @@ impl Job {
     }
 }
 
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum Surface {
+    #[default]
+    Home,
+    Workspace,
+}
+
 #[derive(Default)]
 enum ToolRail {
     #[default]
@@ -687,11 +696,16 @@ struct JobSuccess {
 
 #[derive(Default)]
 struct Clerk {
+    surface: Surface,
     job: Job,
+    edit_workspace: gui_edit_workspace::EditWorkspace,
+    #[cfg(test)]
+    test_pdf_selection: Option<PathBuf>,
     worker: Option<Receiver<Result<JobSuccess>>>,
     status: Option<Result<JobSuccess>>,
     close_when_done: bool,
     tool_rail: ToolRail,
+    home_all_tools: bool,
     logo: Option<egui::TextureHandle>,
     organizer: gui_organizer::Organizer,
     batch: gui_batch::BatchPanel,
@@ -702,11 +716,40 @@ struct Clerk {
 
 impl Clerk {
     fn choose_tool(&mut self, tool: Tool) {
+        self.surface = Surface::Workspace;
+        self.edit_workspace.leave_view();
         self.job.switch(tool);
         self.organizer.reset();
         self.tool_rail = ToolRail::FollowTool;
         self.status = None;
         self.drop_notice = None;
+    }
+
+    fn go_home(&mut self) {
+        self.surface = Surface::Home;
+        self.edit_workspace.leave_view();
+        self.tool_rail = ToolRail::FollowTool;
+        self.drop_notice = None;
+        if matches!(self.status, Some(Err(_))) {
+            self.status = None;
+        }
+    }
+
+    fn open_pdf_for_editing(&mut self, path: PathBuf) {
+        self.choose_tool(Tool::Replace);
+        self.add_files(vec![path]);
+    }
+
+    fn pick_pdf_to_edit(&mut self) {
+        #[cfg(not(test))]
+        let path = FileDialog::new()
+            .add_filter("PDF document", &["pdf"])
+            .pick_file();
+        #[cfg(test)]
+        let path = self.test_pdf_selection.take();
+        if let Some(path) = path {
+            self.open_pdf_for_editing(path);
+        }
     }
 
     fn add_files(&mut self, files: Vec<PathBuf>) {
@@ -731,6 +774,10 @@ impl Clerk {
     }
 
     fn reopen_recent(&mut self, path: PathBuf) {
+        if self.surface == Surface::Home && Tool::Replace.accepts(&path) {
+            self.open_pdf_for_editing(path);
+            return;
+        }
         // A full comparison already holds two inputs. A recent file can be
         // opened in its own task rather than quietly replacing either side.
         if (self.job.tool == Tool::Compare && self.job.inputs.len() == 2)
@@ -745,11 +792,24 @@ impl Clerk {
         }
     }
 
-    fn drop_files(&mut self, files: Vec<PathBuf>) {
-        let previous = self.job.tool;
+    fn drop_files(&mut self, mut files: Vec<PathBuf>) {
+        let opening_from_home = self.surface == Surface::Home;
+        if opening_from_home
+            && files.len() == 1
+            && !files[0].is_dir()
+            && Tool::Replace.accepts(&files[0])
+        {
+            self.open_pdf_for_editing(files.remove(0));
+            return;
+        }
+        let previous = if opening_from_home {
+            Tool::Optimize
+        } else {
+            self.job.tool
+        };
         match route_drop(previous, &files) {
             Ok(tool) => {
-                if tool != previous {
+                if opening_from_home || tool != previous {
                     self.choose_tool(tool);
                     self.drop_notice = Some(format!(
                         "Opened {} for these files. Nothing runs until you start it.",
@@ -971,10 +1031,49 @@ impl Clerk {
         ui.visuals_mut().widgets.inactive.weak_bg_fill = SHEET;
         ui.visuals_mut().widgets.hovered.weak_bg_fill = CANVAS;
         ui.visuals_mut().widgets.active.weak_bg_fill = SELECTED;
-        self.recents.nav_button(ui);
+        let home = self.surface == Surface::Home;
+        if ui
+            .add(
+                Button::new(RichText::new("Home").size(15.0).strong().color(ACCENT))
+                    .min_size(vec2(ui.available_width(), 34.0))
+                    .corner_radius(7)
+                    .fill(if home { SELECTED } else { SHEET })
+                    .stroke(Stroke::NONE),
+            )
+            .clicked()
+            && !home
+        {
+            self.go_home();
+        }
+        ui.add_space(4.0);
+        if home {
+            ui.add_space(8.0);
+            ui.label(RichText::new("SHORTCUTS").size(11.0).strong().color(MUTED));
+            for (tool, label) in [
+                (Tool::FromJpg, "Create PDF"),
+                (Tool::Merge, "Merge PDFs"),
+                (Tool::ResizeImage, "Image tools"),
+            ] {
+                if quiet_nav(ui, label, "").clicked() {
+                    self.choose_tool(tool);
+                }
+            }
+            ui.add_space(12.0);
+            let indicator = if self.home_all_tools { "−" } else { "+" };
+            if quiet_nav(ui, "All tools", indicator).clicked() {
+                self.home_all_tools = !self.home_all_tools;
+            }
+            if !self.home_all_tools {
+                return;
+            }
+        } else {
+            self.recents.nav_button(ui);
+            ui.add_space(7.0);
+            ui.label(RichText::new("ALL TOOLS").size(11.0).strong().color(MUTED));
+        }
         for (index, &(heading, tools)) in GROUPS.iter().enumerate() {
             ui.add_space(6.0);
-            let current = tools.contains(&self.job.tool);
+            let current = !home && tools.contains(&self.job.tool);
             let mut expanded = match self.tool_rail {
                 ToolRail::FollowTool => current,
                 ToolRail::Open(group) => group == index,
@@ -1003,7 +1102,7 @@ impl Clerk {
             }
             ui.add_space(3.0);
             for &tool in tools {
-                let active = tool == self.job.tool;
+                let active = !home && tool == self.job.tool;
                 let ink = if active { ACCENT } else { INK };
                 let mut button = Button::new(RichText::new(tool.details().0).size(14.0).color(ink))
                     .min_size(vec2(ui.available_width(), 29.0))
@@ -1035,7 +1134,7 @@ impl Clerk {
             let fill = if hovering {
                 SELECTED
             } else {
-                Color32::from_rgb(238, 242, 248)
+                Color32::from_rgb(239, 244, 252)
             };
             Frame::new()
                 .fill(fill)
@@ -1630,6 +1729,27 @@ impl Clerk {
     }
 
     fn workspace(&mut self, ui: &mut Ui) {
+        if matches!(
+            self.job.tool,
+            Tool::FromJpg | Tool::FromOffice | Tool::FromHtml
+        ) {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new("Create from").small().color(MUTED));
+                for (tool, label) in [
+                    (Tool::FromJpg, "Images"),
+                    (Tool::FromOffice, "Office"),
+                    (Tool::FromHtml, "HTML"),
+                ] {
+                    if ui.selectable_label(self.job.tool == tool, label).clicked()
+                        && self.job.tool != tool
+                    {
+                        self.choose_tool(tool);
+                    }
+                }
+            });
+            ui.add_space(10.0);
+        }
+
         let (name, _, help) = self.job.tool.details();
         ui.label(RichText::new(name).size(26.0).strong().color(INK));
         ui.label(RichText::new(help).size(14.0).color(MUTED));
@@ -1726,7 +1846,7 @@ impl Clerk {
         }
         if let Some(Err(error)) = &self.status {
             Frame::new()
-                .fill(Color32::from_rgb(255, 239, 235))
+                .fill(Color32::from_rgb(255, 241, 241))
                 .inner_margin(10)
                 .corner_radius(6)
                 .show(ui, |ui| {
@@ -1752,7 +1872,7 @@ impl Clerk {
             Tool::Crop => "Apply crop",
             Tool::Number => "Add numbers",
             Tool::Watermark => "Apply watermark",
-            Tool::Replace => "Replace text",
+            Tool::Replace => "Save edited copy",
             Tool::Compare => "Save report",
             Tool::Redact => "Redact copy",
             Tool::Protect => "Protect copy",
@@ -1861,6 +1981,7 @@ impl Clerk {
             self.batch_close = true;
         }
         let mut run_key = false;
+        let began_on_home = self.surface == Surface::Home;
         if idle {
             let files = ctx.input(|i| i.raw.dropped_files.clone());
             if !files.is_empty() {
@@ -1877,29 +1998,45 @@ impl Clerk {
                 }
             }
             if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::O)) {
-                self.browse();
+                if self.surface == Surface::Home {
+                    self.pick_pdf_to_edit();
+                } else {
+                    self.browse();
+                }
             }
             let requested =
                 ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Enter));
-            run_key = !reopened && self.job.tool != Tool::Batch && requested;
+            run_key = !began_on_home
+                && !reopened
+                && self.surface == Surface::Workspace
+                && self.job.tool != Tool::Batch
+                && !self.edit_workspace.viewing()
+                && requested;
         }
-        egui::SidePanel::left("tools")
-            .exact_width(211.0)
-            .resizable(false)
-            .frame(
-                Frame::new()
-                    .fill(SHEET)
-                    .inner_margin(egui::Margin::symmetric(16, 22)),
-            )
-            .show(ctx, |ui| {
-                ScrollArea::vertical()
-                    .id_salt("navigation")
-                    .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible)
-                    .show(ui, |ui| {
-                        ui.add_enabled_ui(idle, |ui| self.navigation(ui));
-                    });
-            });
-        if self.job.tool != Tool::Batch {
+        let uses_editor =
+            self.surface == Surface::Workspace && gui_edit_workspace::supports(self.job.tool);
+        if !uses_editor {
+            egui::SidePanel::left("tools")
+                .exact_width(190.0)
+                .resizable(false)
+                .frame(
+                    Frame::new()
+                        .fill(SHEET)
+                        .inner_margin(egui::Margin::symmetric(14, 20)),
+                )
+                .show(ctx, |ui| {
+                    ScrollArea::vertical()
+                        .id_salt("navigation")
+                        .scroll_bar_visibility(
+                            egui::scroll_area::ScrollBarVisibility::AlwaysVisible,
+                        )
+                        .show(ui, |ui| ui.add_enabled_ui(idle, |ui| self.navigation(ui)));
+                });
+        }
+        if self.surface == Surface::Workspace
+            && self.job.tool != Tool::Batch
+            && !self.edit_workspace.viewing()
+        {
             egui::TopBottomPanel::bottom("actions")
                 .min_height(68.0)
                 .resizable(false)
@@ -1919,16 +2056,30 @@ impl Clerk {
                     .inner_margin(egui::Margin::symmetric(28, 24)),
             )
             .show(ctx, |ui| {
-                ScrollArea::vertical().id_salt("workspace").show(ui, |ui| {
-                    if self.job.tool == Tool::Batch {
-                        if let Some(notice) = &self.drop_notice {
-                            ui.label(RichText::new(notice).small().color(ACCENT));
+                if self.surface == Surface::Home {
+                    ScrollArea::vertical()
+                        .id_salt("home-dashboard")
+                        .show(ui, |ui| gui_home::show(self, ui, idle));
+                } else if gui_edit_workspace::supports(self.job.tool) {
+                    ScrollArea::vertical()
+                        .id_salt("document-workspace")
+                        .show(ui, |ui| {
+                            ui.add_enabled_ui(self.worker.is_none(), |ui| {
+                                gui_edit_workspace::show(self, ui)
+                            });
+                        });
+                } else {
+                    ScrollArea::vertical().id_salt("workspace").show(ui, |ui| {
+                        if self.job.tool == Tool::Batch {
+                            if let Some(notice) = &self.drop_notice {
+                                ui.label(RichText::new(notice).small().color(ACCENT));
+                            }
+                            self.batch.show(ui, ctx);
+                        } else {
+                            ui.add_enabled_ui(self.worker.is_none(), |ui| self.workspace(ui));
                         }
-                        self.batch.show(ui, ctx);
-                    } else {
-                        ui.add_enabled_ui(self.worker.is_none(), |ui| self.workspace(ui));
-                    }
-                });
+                    });
+                }
             });
         self.recents.show(ctx, idle);
         if self.batch_close && !self.batch.is_running() {
@@ -2035,16 +2186,35 @@ fn masked_password(ui: &mut Ui, label: &str, value: &mut String) -> bool {
     output.response.changed()
 }
 
+fn quiet_nav(ui: &mut Ui, title: &str, indicator: &str) -> egui::Response {
+    let response = ui.add(
+        Button::new(RichText::new(title).size(14.0).color(INK))
+            .min_size(vec2(ui.available_width(), 31.0))
+            .shortcut_text(indicator)
+            .stroke(Stroke::NONE)
+            .corner_radius(6),
+    );
+    if response.has_focus() {
+        ui.painter().rect_stroke(
+            response.rect,
+            6,
+            Stroke::new(1.5_f32, ACCENT),
+            egui::StrokeKind::Inside,
+        );
+    }
+    response
+}
+
 fn primary(ui: &mut Ui, label: &str, enabled: bool) -> egui::Response {
     ui.scope(|ui| {
         let widgets = &mut ui.visuals_mut().widgets;
         widgets.inactive.weak_bg_fill = if enabled {
             ACCENT
         } else {
-            Color32::from_rgb(226, 227, 228)
+            Color32::from_rgb(229, 235, 244)
         };
-        widgets.hovered.weak_bg_fill = Color32::from_rgb(25, 50, 88);
-        widgets.active.weak_bg_fill = Color32::from_rgb(17, 39, 69);
+        widgets.hovered.weak_bg_fill = Color32::from_rgb(22, 74, 187);
+        widgets.active.weak_bg_fill = Color32::from_rgb(19, 60, 151);
         let color = if enabled { Color32::WHITE } else { INK };
         let label = RichText::new(label).strong().color(color);
         ui.add_enabled_ui(enabled, |ui| {
@@ -2069,10 +2239,10 @@ fn configure(ctx: &egui::Context) {
     let mut visuals = egui::Visuals::light();
     visuals.override_text_color = Some(INK);
     visuals.extreme_bg_color = SHEET;
-    visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, Color32::from_rgb(129, 140, 157));
+    visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, Color32::from_rgb(157, 171, 192));
     visuals.widgets.inactive.weak_bg_fill = SHEET;
     visuals.widgets.inactive.corner_radius = 5.into();
-    visuals.widgets.hovered.weak_bg_fill = Color32::from_rgb(238, 242, 248);
+    visuals.widgets.hovered.weak_bg_fill = Color32::from_rgb(239, 244, 252);
     visuals.widgets.hovered.bg_stroke = Stroke::new(1.5_f32, ACCENT);
     visuals.widgets.hovered.corner_radius = 5.into();
     visuals.widgets.active.bg_stroke = Stroke::new(1.5_f32, ACCENT);
@@ -2100,7 +2270,7 @@ fn configure(ctx: &egui::Context) {
 fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_inner_size([900.0, 660.0])
+            .with_inner_size([1000.0, 640.0])
             .with_min_inner_size([720.0, 520.0])
             .with_icon(clerk_icon().clone())
             .with_drag_and_drop(true),
@@ -2123,6 +2293,63 @@ fn main() -> eframe::Result {
 mod tests {
     use super::*;
     use egui::{Event, Modifiers, RawInput};
+
+    #[test]
+    fn home_edit_remains_visible_and_cancel_keeps_dashboard() {
+        let ctx = egui::Context::default();
+        configure(&ctx);
+        let mut app = Clerk::default();
+        let layout = ctx.run(
+            RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    vec2(720.0, 520.0),
+                )),
+                ..Default::default()
+            },
+            |ctx| app.show(ctx),
+        );
+        let label_positions = |label: &str| {
+            layout
+                .shapes
+                .iter()
+                .filter_map(move |shape| match &shape.shape {
+                    egui::Shape::Text(text) if text.galley.text() == label => {
+                        Some(text.visual_bounding_rect().center())
+                    }
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        let opener = label_positions("Open PDF");
+        assert_eq!(opener.len(), 1, "Home must expose one primary opener");
+        let quick = label_positions("Quick tools");
+        let recent = label_positions("Recent files");
+        assert_eq!(quick.len(), 1);
+        assert_eq!(recent.len(), 1);
+        assert!(opener[0].y < quick[0].y && quick[0].y < recent[0].y);
+        assert!(opener[0].x < 720.0 && opener[0].y < 520.0);
+        let cancelled = ctx.run(click(&layout, "Open PDF"), |ctx| app.show(ctx));
+        assert!(app.surface == Surface::Home);
+        assert!(app.job.inputs.is_empty());
+        assert!(app.worker.is_none());
+        assert!(cancelled.shapes.iter().any(|shape| matches!(
+            &shape.shape, egui::Shape::Text(text) if text.galley.text() == "Recent files"
+        )));
+        let _ = ctx.run(
+            RawInput {
+                dropped_files: vec![egui::DroppedFile {
+                    path: Some("report.pdf".into()),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            },
+            |ctx| app.show(ctx),
+        );
+        assert!(app.surface == Surface::Workspace && app.job.tool == Tool::Replace);
+        assert_eq!(app.job.inputs, ["report.pdf"]);
+        assert!(app.worker.is_none());
+    }
 
     #[test]
     fn recent_file_loads_a_compatible_tool_and_does_not_run() -> Result<()> {
@@ -2334,7 +2561,9 @@ mod tests {
             },
             |ctx| app.show(ctx),
         );
-        let _ = ctx.run(click(&first, "IMAGE TOOLS"), |ctx| app.show(ctx));
+        let _ = ctx.run(click(&first, "All tools"), |ctx| app.show(ctx));
+        let all_tools = ctx.run(RawInput::default(), |ctx| app.show(ctx));
+        let _ = ctx.run(click(&all_tools, "IMAGE TOOLS"), |ctx| app.show(ctx));
         let tools = ctx.run(RawInput::default(), |ctx| app.show(ctx));
         let _ = ctx.run(click(&tools, "Resize image"), |ctx| app.show(ctx));
         assert!(app.job.tool == Tool::ResizeImage);
@@ -2527,7 +2756,7 @@ mod tests {
     #[test]
     fn passwords_are_never_cli_arguments_or_plaintext_labels() {
         let mut app = Clerk::default();
-        app.job.switch(Tool::Protect);
+        app.choose_tool(Tool::Protect);
         app.job.add(vec!["Source.pdf".into()]).unwrap();
         app.job.password = "test-open-password-a".into();
         app.job.owner_password = "test-owner-password-b".into();
@@ -2550,7 +2779,7 @@ mod tests {
                 assert!(!text.galley.text().contains("test-owner-password-b"));
             }
         }
-        app.job.switch(Tool::Unlock);
+        app.choose_tool(Tool::Unlock);
         assert!(app.job.password.is_empty() && app.job.owner_password.is_empty());
     }
 
@@ -2564,7 +2793,7 @@ mod tests {
         let original = std::fs::read(&source)?;
         let mut app = Clerk::default();
         let ctx = egui::Context::default();
-        app.job.switch(Tool::Protect);
+        app.choose_tool(Tool::Protect);
         app.job.add(vec![source.clone()])?;
         app.job.password = "test-open-password-a".into();
         app.job.owner_password = "test-owner-password-b".into();
@@ -2576,7 +2805,7 @@ mod tests {
             .recv_timeout(Duration::from_secs(15))??;
         let locked = dir.path().join("test-protected.pdf");
         assert!(lopdf_sec::Document::load(&locked)?.is_encrypted());
-        app.job.switch(Tool::Unlock);
+        app.choose_tool(Tool::Unlock);
         app.job.add(vec![locked])?;
         app.job.password = "test-owner-password-b".into();
         app.start(&ctx)?;
@@ -2602,7 +2831,10 @@ mod tests {
         let original = std::fs::read(&source)?;
         let ctx = egui::Context::default();
         configure(&ctx);
-        let mut app = Clerk::default();
+        let mut app = Clerk {
+            test_pdf_selection: Some(source.clone()),
+            ..Default::default()
+        };
         let layout = ctx.run(
             RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
@@ -2613,13 +2845,14 @@ mod tests {
             },
             |ctx| app.show(ctx),
         );
-        let _ = ctx.run(click(&layout, "Find & replace"), |ctx| app.show(ctx));
+        let _ = ctx.run(click(&layout, "Open PDF"), |ctx| app.show(ctx));
         assert!(app.job.tool == Tool::Replace);
-        app.add_files(vec![source.clone()]);
+        assert!(app.surface == Surface::Workspace);
+        assert_eq!(app.job.inputs, [source.to_string_lossy().into_owned()]);
         app.job.find_text = "DRAFT".into();
         app.job.replace_with = "FINAL".into();
         let layout = ctx.run(RawInput::default(), |ctx| app.show(ctx));
-        let _ = ctx.run(click(&layout, "Replace text"), |ctx| app.show(ctx));
+        let _ = ctx.run(click(&layout, "Save edited copy"), |ctx| app.show(ctx));
         let receiver = app.worker.take().context("button did not start a job")?;
         receiver.recv_timeout(Duration::from_secs(15))??;
         let modified =
@@ -2635,7 +2868,7 @@ mod tests {
     #[test]
     fn find_replace_form_preserves_unicode_case_and_whitespace() -> Result<()> {
         let mut app = Clerk::default();
-        app.job.switch(Tool::Replace);
+        app.choose_tool(Tool::Replace);
         app.job.add(vec!["Source.pdf".into()])?;
         let ctx = egui::Context::default();
         configure(&ctx);
@@ -2775,7 +3008,7 @@ mod tests {
     #[test]
     fn compact_window_keeps_actions_visible_and_reports_invalid_drops() {
         let mut app = Clerk::default();
-        app.job.switch(Tool::Rotate);
+        app.choose_tool(Tool::Rotate);
         let ctx = egui::Context::default();
         configure(&ctx);
         let size = vec2(720.0, 520.0);
@@ -2831,7 +3064,9 @@ mod tests {
         );
         assert_eq!(ctx.theme(), egui::Theme::Light);
         assert!(!ctx.style().visuals.dark_mode);
-        let _ = ctx.run(click(&first, "CREATE PDF"), |ctx| app.show(ctx));
+        let _ = ctx.run(click(&first, "All tools"), |ctx| app.show(ctx));
+        let all_tools = ctx.run(RawInput::default(), |ctx| app.show(ctx));
+        let _ = ctx.run(click(&all_tools, "CREATE PDF"), |ctx| app.show(ctx));
         let creation = ctx.run(RawInput::default(), |ctx| app.show(ctx));
         let _ = ctx.run(click(&creation, "JPG to PDF"), |ctx| app.show(ctx));
         assert!(app.job.tool == Tool::FromJpg);
