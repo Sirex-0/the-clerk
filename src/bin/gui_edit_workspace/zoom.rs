@@ -129,18 +129,6 @@ impl Zoom {
     }
 
     pub(super) fn controls(&mut self, ui: &mut Ui, physical: bool) {
-        if ui
-            .selectable_label(self.mode == Mode::FitPage, "Fit page")
-            .clicked()
-        {
-            self.change(Mode::FitPage, None);
-        }
-        if ui
-            .selectable_label(self.mode == Mode::FitWidth, "Fit width")
-            .clicked()
-        {
-            self.change(Mode::FitWidth, None);
-        }
         let shown = if self.shown > 0.0 { self.shown } else { 100.0 };
         if ui
             .add_enabled(shown > MIN, Button::new("-").min_size(vec2(24.0, 23.0)))
@@ -185,6 +173,20 @@ impl Zoom {
                 .unwrap_or(MAX);
             self.change(Mode::Fixed(higher), None);
         }
+        let fit_page = self.mode == Mode::FitPage;
+        let fit_width = self.mode == Mode::FitWidth;
+        ui.menu_button("Fit", |ui| {
+            if ui.selectable_label(fit_page, "Fit page").clicked() {
+                self.change(Mode::FitPage, None);
+                ui.close_menu();
+            }
+            if ui.selectable_label(fit_width, "Fit width").clicked() {
+                self.change(Mode::FitWidth, None);
+                ui.close_menu();
+            }
+        })
+        .response
+        .on_hover_text("Fit the page or its width to the document view");
     }
 }
 

@@ -16,6 +16,7 @@ use tempfile::{tempfile, NamedTempFile};
 pub const MAX_BATCH_PAGES: usize = 128;
 pub const MIN_EDGE: u32 = 32;
 pub const MAX_EDGE: u32 = 384;
+pub const MAX_CANVAS_EDGE: u32 = 1024;
 const MAX_INPUT_BYTES: u64 = 128 * 1024 * 1024;
 const MAX_DIAGNOSTICS: u64 = 128 * 1024;
 const MAX_INFO_BYTES: u64 = 128 * 1024;
@@ -54,6 +55,27 @@ pub fn render_pages(input: &Path, edge: u32, pages: &[u32]) -> Result<Vec<Thumbn
         pages.len() <= MAX_BATCH_PAGES,
         "Preview up to {MAX_BATCH_PAGES} pages per batch"
     );
+    Ok(render_selection(input, edge, pages, None)?.1)
+}
+
+/// Render a single document-canvas page at a larger, still bounded size.
+/// The page count and raster come from the same temporary snapshot.
+pub fn render_canvas_page(input: &Path, page: u32, edge: u32) -> Result<(u32, Thumbnail)> {
+    ensure!(page > 0, "Choose a page number starting at 1");
+    ensure!(
+        (MIN_EDGE..=MAX_CANVAS_EDGE).contains(&edge),
+        "Choose a page preview size from {MIN_EDGE} to {MAX_CANVAS_EDGE} pixels"
+    );
+    let (count, mut images) = render_selection(input, edge, &[], Some(page))?;
+    Ok((count, images.pop().context("Missing PDF page preview")?))
+}
+
+fn render_selection(
+    input: &Path,
+    edge: u32,
+    pages: &[u32],
+    canvas_page: Option<u32>,
+) -> Result<(u32, Vec<Thumbnail>)> {
     check_source(input)?;
     let until = Instant::now() + BATCH_TIMEOUT;
     // Count and render a single private snapshot; the source might be moved
@@ -67,7 +89,11 @@ pub fn render_pages(input: &Path, edge: u32, pages: &[u32]) -> Result<Vec<Thumbn
     snapshot.as_file_mut().flush()?;
     let path = absolute(snapshot.path())?;
     let count = count(&path, until)?;
-    let work = work_list(count, pages)?;
+    let work = if let Some(requested) = canvas_page {
+        vec![(requested.min(count), 0)]
+    } else {
+        work_list(count, pages)?
+    };
     let mut ordered: Vec<Option<Thumbnail>> =
         std::iter::repeat_with(|| None).take(work.len()).collect();
     let limit = edge + 1; // Poppler may round the scaled edge up by one pixel.
@@ -112,10 +138,11 @@ pub fn render_pages(input: &Path, edge: u32, pages: &[u32]) -> Result<Vec<Thumbn
         );
         i = end;
     }
-    ordered
+    let images = ordered
         .into_iter()
         .map(|image| image.context("Missing PDF page preview"))
-        .collect()
+        .collect::<Result<_>>()?;
+    Ok((count, images))
 }
 
 fn check_source(input: &Path) -> Result<()> {
@@ -286,6 +313,32 @@ fn read_ppm(input: &mut impl BufRead, page: u32, limit: u32) -> Result<Thumbnail
 mod tests {
     use super::*;
     use lopdf::{dictionary, Document, Object, Stream};
+
+    #[test]
+    fn canvas_renders_one_sharp_page_without_raising_thumbnail_cap() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let input = dir.path().join("canvas preview.pdf");
+        fixture(&input)?;
+        assert!(render_pages(&input, MAX_CANVAS_EDGE, &[2]).is_err());
+        assert!(render_canvas_page(&input, 0, MAX_CANVAS_EDGE).is_err());
+        assert!(render_canvas_page(&input, 2, MAX_CANVAS_EDGE + 1).is_err());
+        if Command::new("pdftoppm").arg("-v").output().is_err()
+            || Command::new("pdfinfo").arg("-v").output().is_err()
+        {
+            return Ok(());
+        }
+        let original = fs::read(&input)?;
+        let (count, raster) = render_canvas_page(&input, 4, MAX_CANVAS_EDGE)?;
+        assert_eq!((count, raster.page), (3, 3));
+        assert_eq!(raster.width, MAX_CANVAS_EDGE);
+        assert_eq!(raster.height, MAX_CANVAS_EDGE / 2);
+        assert_eq!(
+            &raster.rgba[raster.rgba.len() / 2..][..4],
+            &[0, 0, 255, 255]
+        );
+        assert_eq!(fs::read(&input)?, original);
+        Ok(())
+    }
 
     fn fixture(path: &Path) -> Result<()> {
         let mut doc = Document::with_version("1.7");

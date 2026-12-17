@@ -42,19 +42,10 @@ mod launcher {
         self, vec2, Align, Button, Color32, Frame, Label, Layout, RichText, Stroke, Ui,
     };
 
-    const CANVAS: Color32 = Color32::from_rgb(245, 247, 250);
-    const SHEET: Color32 = Color32::WHITE;
-    const INK: Color32 = Color32::from_rgb(28, 37, 51);
-    const MUTED: Color32 = Color32::from_rgb(84, 95, 112);
-    const BLUE: Color32 = Color32::from_rgb(28, 88, 216);
-    const BLUE_HOVER: Color32 = Color32::from_rgb(22, 73, 184);
-    const BLUE_ACTIVE: Color32 = Color32::from_rgb(18, 61, 145);
-    const HOVER: Color32 = Color32::from_rgb(235, 242, 255);
-    const SELECTED: Color32 = Color32::from_rgb(226, 237, 255);
-    const DISABLED: Color32 = Color32::from_rgb(229, 233, 239);
-    const LINE: Color32 = Color32::from_rgb(220, 226, 234);
-    const ERROR: Color32 = Color32::from_rgb(166, 36, 58);
-    const ERROR_FILL: Color32 = Color32::from_rgb(255, 241, 244);
+    use the_clerk::ui_theme::{
+        self, CHARCOAL as INK, DISABLED, ERROR, ERROR_FILL, FOREST, FOREST_ACTIVE, FOREST_HOVER,
+        IVORY as CANVAS, LINE, MUTED, SURFACE as SHEET,
+    };
 
     const SIZE: [f32; 2] = [550.0, 370.0];
 
@@ -135,25 +126,7 @@ mod launcher {
     }
 
     fn configure(ctx: &egui::Context) {
-        the_clerk::ui_font::configure_inter(ctx);
-        ctx.set_theme(egui::Theme::Light);
-        let mut colors = egui::Visuals::light();
-        colors.override_text_color = Some(INK);
-        colors.panel_fill = CANVAS;
-        colors.selection.bg_fill = SELECTED;
-        colors.selection.stroke = Stroke::new(1.0_f32, BLUE);
-        colors.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, LINE);
-        colors.widgets.inactive.bg_fill = SHEET;
-        colors.widgets.inactive.weak_bg_fill = SHEET;
-        colors.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, LINE);
-        colors.widgets.hovered.bg_fill = HOVER;
-        colors.widgets.hovered.weak_bg_fill = HOVER;
-        colors.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, BLUE);
-        colors.widgets.active.bg_fill = SELECTED;
-        colors.widgets.active.weak_bg_fill = SELECTED;
-        colors.widgets.active.bg_stroke = Stroke::new(1.0_f32, BLUE);
-        colors.interact_cursor = Some(egui::CursorIcon::PointingHand);
-        ctx.set_visuals(colors);
+        ui_theme::install(ctx);
         ctx.style_mut(|style| {
             style.spacing.button_padding = vec2(12.0, 7.0);
             style.spacing.item_spacing = vec2(10.0, 7.0);
@@ -377,9 +350,9 @@ mod launcher {
     fn primary(ui: &mut Ui, text: &str, enabled: bool) -> egui::Response {
         ui.scope(|ui| {
             let widgets = &mut ui.visuals_mut().widgets;
-            widgets.inactive.weak_bg_fill = if enabled { BLUE } else { DISABLED };
-            widgets.hovered.weak_bg_fill = BLUE_HOVER;
-            widgets.active.weak_bg_fill = BLUE_ACTIVE;
+            widgets.inactive.weak_bg_fill = if enabled { FOREST } else { DISABLED };
+            widgets.hovered.weak_bg_fill = FOREST_HOVER;
+            widgets.active.weak_bg_fill = FOREST_ACTIVE;
             let text = RichText::new(text).size(14.0).strong().color(if enabled {
                 Color32::WHITE
             } else {
@@ -396,7 +369,7 @@ mod launcher {
                 ui.painter().rect_stroke(
                     response.rect.expand(2.0),
                     7,
-                    Stroke::new(1.0_f32, BLUE),
+                    Stroke::new(1.0_f32, FOREST),
                     egui::StrokeKind::Inside,
                 );
             }

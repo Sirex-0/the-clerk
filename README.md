@@ -1,6 +1,6 @@
 # The Clerk
 
-<img src="assets/the-clerk.svg" alt="The Clerk app mark" width="72" height="72">
+<img src="assets/the-clerk.png" alt="The Clerk folded-page app mark" width="72" height="72">
 
 The Clerk is a local Rust PDF workbench. It has a desktop interface and a command-line entry point. Files are processed on the device; the app does not upload documents.
 
@@ -44,11 +44,11 @@ To package the installer natively on Windows x64, install Rust and MSVC Build To
 
 ## Desktop workspace
 
-At the top of **Home**, **Quick tools** offers shortcuts to common tasks. Choose **Open PDF** or **Edit PDF**, or drop a single PDF into the window, to open the document workspace without running a tool.
+**Home** puts **Open PDF**, **Edit PDF**, **Create PDF**, **Combine PDFs**, and **Compress PDF** up front. Choose **Open PDF** or **Edit PDF**, or drop a single PDF into the window, to open the document workspace without running a tool.
 
-**Recent files** sits below Quick tools. Select a document card to reopen it, or **Manage history** to view, forget, or clear up to 12 paths stored on this device. Home shows up to six cards, with filenames and their immediate folders. First-page thumbnails come only from pages already opened in the editor during the current session. Other cards use a file-type cover. The history does not store document contents.
+**Recent Files** sits below the main actions. Reopen files from the list or manage the stored history. The history stores paths on this device, not document contents. The dashboard does not scan the disk or connect to cloud storage.
 
-An open PDF has **Edit**, **Organize**, **Convert**, **View**, **Protect**, and **Tools** on the left. The document stays in the middle and page thumbnails appear on the right when there is room. **Organize** gives the page grid the main workspace. Zoom with **+ / −**, the percentage control, **Fit Page**, **Fit Width**, or Ctrl+mouse wheel (Command+mouse wheel on Mac). **Tools** contains Optimize, OCR, Compare, Merge, and Batch. Compare treats the open PDF as **Before** and asks for the **After** PDF; opening Batch adds the current file to the queue without running it. **Search tools** (Ctrl+K on Windows) finds commands by name or common terms and opens their controls without applying them.
+An open PDF has a command rail on the left, followed by page thumbnails when space allows. The document stays centered and editing options appear in the inspector on the right. **Organize** gives the page grid the main workspace. Zoom with **+ / −**, the percentage control, **Fit Page**, **Fit Width**, or Ctrl+mouse wheel (Command+mouse wheel on Mac). **Tools** contains operations such as Optimize, OCR, Compare, Merge, and Batch. Compare treats the open PDF as **Before** and asks for the **After** PDF; opening Batch adds the current file to the queue without running it. **Search tools** (Ctrl+K on Windows) finds commands by name or common terms and opens their controls without applying them.
 
 ### Edit a PDF and save a copy
 
@@ -62,7 +62,7 @@ On Windows, the editor tries the built-in PDF renderer for supported, unencrypte
 
 In a batch, **Cancel** stops new work and discards the active result if it has not been published. Completed files stay in place.
 
-The desktop app uses a light workspace, Inter for its interface, and the supplied Clerk mark. PDFs keep their own fonts. [Impeccable’s product UI guidance](https://github.com/pbakaus/impeccable) informed the design; it is not a runtime dependency.
+The desktop app uses warm ivory surfaces, forest-green actions and sage selections. It retains Inter for its interface and the supplied Clerk mark. PDFs keep their own fonts and colors.
 
 ## Tools
 

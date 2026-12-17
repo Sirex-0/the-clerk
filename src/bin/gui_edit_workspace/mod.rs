@@ -27,9 +27,10 @@ mod tool_search;
 mod windows_preview;
 mod zoom;
 
-const CANVAS: Color32 = Color32::from_rgb(235, 239, 245);
-const PAPER: Color32 = Color32::from_rgb(255, 255, 255);
-const PREVIEW_EDGE: u32 = 384;
+use super::gui_theme::{IVORY as PAPER, STONE as CANVAS};
+const PAGE_WHITE: Color32 = Color32::WHITE;
+const CHROME: Color32 = Color32::from_rgb(235, 230, 222);
+const PREVIEW_EDGE: u32 = thumbnails::MAX_CANVAS_EDGE;
 const EDIT: &[(Tool, &str)] = &[
     (Tool::Replace, "Find & Replace"),
     (Tool::Watermark, "Watermark"),
@@ -339,25 +340,18 @@ impl EditWorkspace {
         }
         let total = ui.available_width();
         let pane_height = viewport.clamp(180.0, 850.0);
-        let rail_width = page_rail::WIDTH + 10.0;
-        let remaining = (total - rail_width - ui.spacing().item_spacing.x).max(1.0);
+        let rail_width = page_rail::WIDTH + 16.0;
+        let remaining = (total - rail_width).max(1.0);
         ui.horizontal_top(|ui| {
-            ui.allocate_ui_with_layout(
-                vec2(remaining, pane_height),
-                Layout::top_down(Align::Min),
-                |ui| {
-                    ui.set_width(remaining);
-                    self.canvas(ui, source, saved, viewport, true);
-                },
-            );
+            ui.spacing_mut().item_spacing.x = 0.0;
             ui.allocate_ui_with_layout(
                 vec2(rail_width, pane_height),
                 Layout::top_down(Align::Min),
                 |ui| {
                     Frame::new()
                         .fill(PAPER)
-                        .inner_margin(egui::Margin::same(5))
-                        .corner_radius(8)
+                        .stroke(Stroke::new(1.0_f32, LINE))
+                        .inner_margin(egui::Margin::symmetric(7, 12))
                         .show(ui, |ui| {
                             let clicked = self.rail.show(
                                 ui,
@@ -366,13 +360,21 @@ impl EditWorkspace {
                                     ticket: self.ticket,
                                     current: self.page,
                                     count: self.count,
-                                    height: viewport - 10.0,
+                                    height: viewport - 25.0,
                                 },
                             );
                             if let Some(page) = clicked {
                                 self.turn_page(page);
                             }
                         });
+                },
+            );
+            ui.allocate_ui_with_layout(
+                vec2(remaining, pane_height),
+                Layout::top_down(Align::Min),
+                |ui| {
+                    ui.set_width(remaining);
+                    self.canvas(ui, source, saved, viewport, true);
                 },
             );
         });
@@ -386,84 +388,9 @@ impl EditWorkspace {
         viewport: f32,
         wide: bool,
     ) {
-        Frame::new().fill(CANVAS).corner_radius(8).show(ui, |ui| {
+        Frame::new().fill(CANVAS).show(ui, |ui| {
             let width = ui.available_width();
             ui.set_width(width);
-            let before_controls = ui.cursor().min.y;
-            Frame::new()
-                .fill(PAPER)
-                .inner_margin(egui::Margin::symmetric(10, 5))
-                .show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.horizontal_wrapped(|ui| {
-                        if wide {
-                            let response = quiet(
-                                ui,
-                                if self.pages_hidden {
-                                    "Show pages"
-                                } else {
-                                    "Hide pages"
-                                },
-                            );
-                            if response.clicked() {
-                                self.pages_hidden = !self.pages_hidden;
-                            }
-                            ui.separator();
-                        }
-                        if saved.is_some() {
-                            ui.selectable_value(&mut self.saved, false, "Original");
-                            ui.selectable_value(&mut self.saved, true, "Saved copy");
-                        } else if !self.inline.selected || self.viewing {
-                            ui.label(RichText::new("Original").small().color(MUTED));
-                        }
-                        if ui
-                            .add_enabled(
-                                !self.inline.has_field(),
-                                Button::new("Refresh").frame(false),
-                            )
-                            .on_hover_text("Reload the page from disk")
-                            .clicked()
-                        {
-                            self.invalidate(self.page.max(1));
-                        }
-                        if self.image.is_some() {
-                            ui.separator();
-                            self.zoom.controls(ui, self.preview_width_dips.is_some());
-                        }
-                    });
-                    if self.inline.selected && !self.viewing && !self.saved && self.image.is_some()
-                    {
-                        ui.horizontal_wrapped(|ui| {
-                            Frame::new()
-                                .fill(SELECTED)
-                                .corner_radius(6)
-                                .inner_margin(egui::Margin::symmetric(7, 3))
-                                .show(ui, |ui| {
-                                    ui.label(
-                                        RichText::new("Edit text").small().strong().color(ACCENT),
-                                    );
-                                });
-                            if self.inline.has_targets() {
-                                ui.label(
-                                    RichText::new("Click text on the page to edit it.")
-                                        .small()
-                                        .color(MUTED),
-                                );
-                                ui.toggle_value(&mut self.inline.reveal_areas, "Text areas")
-                                    .on_hover_text(
-                                        "Reveal the text areas this PDF can edit directly",
-                                    );
-                            } else if self.inline.loading() {
-                                ui.label(
-                                    RichText::new("Checking editable text…")
-                                        .small()
-                                        .color(MUTED),
-                                );
-                            }
-                        });
-                    }
-                });
-            let controls_height = ui.cursor().min.y - before_controls;
             self.sync_document(source, saved);
             let wants_inline = self.inline.selected && !self.viewing && !self.saved;
             if wants_inline
@@ -492,7 +419,8 @@ impl EditWorkspace {
                 None
             };
             self.inline.update(inline_key, ui.ctx());
-            let height = (viewport - controls_height - 42.0).clamp(135.0, 770.0);
+            let status_height = if width >= 685.0 { 47.0 } else { 77.0 };
+            let height = (viewport - status_height).clamp(135.0, 940.0);
             if let Some(image) = &self.image {
                 let layout = self.zoom.layout(
                     ui,
@@ -556,6 +484,9 @@ impl EditWorkspace {
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     ui.horizontal_wrapped(|ui| {
+                        if width >= 685.0 {
+                            ui.add_space(((width - 685.0) * 0.5).max(0.0));
+                        }
                         if self.count > 0 {
                             if ui
                                 .add_enabled(
@@ -591,6 +522,43 @@ impl EditWorkspace {
                             ui.spinner();
                             ui.label(RichText::new("Opening locally").small().color(MUTED));
                         }
+                        if self.image.is_some() {
+                            ui.separator();
+                            self.zoom.controls(ui, self.preview_width_dips.is_some());
+                        }
+                        if wide || saved.is_some() || self.count > 0 {
+                            ui.separator();
+                        }
+                        if wide {
+                            let control = if self.pages_hidden {
+                                "Show pages"
+                            } else {
+                                "Hide pages"
+                            };
+                            if quiet(ui, control)
+                                .on_hover_text("Toggle the page thumbnail rail")
+                                .clicked()
+                            {
+                                self.pages_hidden = !self.pages_hidden;
+                            }
+                            ui.add_space(5.0);
+                        }
+                        if saved.is_some() {
+                            ui.selectable_value(&mut self.saved, false, "Original");
+                            ui.selectable_value(&mut self.saved, true, "Saved copy");
+                        }
+                        if (self.count > 0 || self.error.is_some())
+                            && ui
+                                .add_enabled(
+                                    !self.inline.has_field(),
+                                    Button::new("Refresh").frame(false),
+                                )
+                                .on_hover_text("Reload the page from disk")
+                                .clicked()
+                        {
+                            self.invalidate(self.page.max(1));
+                            ui.ctx().request_repaint();
+                        }
                     });
                 });
         });
@@ -612,7 +580,7 @@ impl EditWorkspace {
             2.0,
             Color32::from_black_alpha(20),
         );
-        painter.rect_filled(rect, 1.0, PAPER);
+        painter.rect_filled(rect, 1.0, PAGE_WHITE);
         painter.image(
             image.id(),
             rect,
@@ -726,11 +694,8 @@ fn render_at(
 }
 
 fn render_poppler(path: &Path, requested: u32, edge: u32) -> Result<RenderedPage> {
-    let count = thumbnails::page_count(path)?;
-    let page = requested.min(count);
-    let thumb = thumbnails::render_pages(path, edge, &[page])?
-        .pop()
-        .context("The renderer returned no page")?;
+    let (count, thumb) = thumbnails::render_canvas_page(path, requested, edge)?;
+    let page = thumb.page;
     let pixels = image::RgbaImage::from_raw(thumb.width, thumb.height, thumb.rgba)
         .context("The renderer returned invalid pixels")?;
     Ok(RenderedPage {
@@ -952,6 +917,9 @@ fn find_panel(app: &mut Clerk, ui: &mut Ui) {
         if changed {
             app.status = None;
         }
+        if let Some(reason) = app.job.replace_text_issue() {
+            ui.label(RichText::new(reason).small().color(MUTED));
+        }
         ui.separator();
         ui.label(RichText::new("Save a copy").strong());
         ui.horizontal(|ui| {
@@ -992,15 +960,36 @@ fn inspector(app: &mut Clerk, ui: &mut Ui) {
     if app.job.tool == Tool::Replace && app.edit_workspace.inline_selected() {
         let mut ocr = false;
         section(ui, |ui| {
-            ui.label(RichText::new("DIRECT EDIT").small().strong().color(ACCENT));
             ui.label(
                 RichText::new("Edit text on page")
-                    .size(20.0)
+                    .size(18.0)
                     .strong()
                     .color(INK),
             );
-            ui.label(RichText::new("Click existing text to edit it. Apply the change on the page, then save a copy.").small().color(MUTED));
+            ui.separator();
             let state = &mut app.edit_workspace.inline;
+            ui.label(RichText::new("Text").strong().color(INK));
+            let selected = state
+                .editor_text()
+                .unwrap_or("Select existing text directly on the page to edit it.");
+            Frame::new()
+                .stroke(Stroke::new(1.0_f32, LINE))
+                .corner_radius(6)
+                .inner_margin(9)
+                .show(ui, |ui| {
+                    ui.set_min_height(42.0);
+                    ui.add(Label::new(RichText::new(selected).color(INK)).wrap());
+                });
+            ui.add_space(8.0);
+            ui.label(RichText::new("The original font and position stay unchanged. Apply the edit on the page, then save a copy.").small().color(MUTED));
+            if state.has_targets() {
+                ui.add_space(7.0);
+                ui.checkbox(&mut state.reveal_areas, "Show editable text areas")
+                    .on_hover_text(
+                        "Outline text that can be edited without moving surrounding content",
+                    );
+            }
+            ui.separator();
             if let Some(notice) = state.transition_notice {
                 ui.label(RichText::new(notice).small().color(MUTED));
             }
@@ -1211,30 +1200,55 @@ fn export_picker(app: &mut Clerk, ui: &mut Ui) {
     }
 }
 
-fn ribbon(app: &mut Clerk, ui: &mut Ui, source: Option<&Path>) {
+fn document_tab(app: &mut Clerk, ui: &mut Ui, source: Option<&Path>) {
     Frame::new()
-        .fill(PAPER)
-        .inner_margin(egui::Margin::symmetric(10, 6))
-        .corner_radius(8)
+        .fill(CHROME)
+        .inner_margin(egui::Margin::symmetric(14, 5))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal_wrapped(|ui| {
+                let (mark, _) = ui.allocate_exact_size(vec2(20.0, 20.0), Sense::hover());
+                let pen = ui.painter();
+                let center = mark.center();
+                pen.circle_filled(center, 9.0, ACCENT);
+                let leaf = Stroke::new(1.15_f32, PAPER);
+                pen.add(egui::Shape::line(
+                    vec![
+                        center + vec2(-4.0, 5.0),
+                        center + vec2(-1.5, 0.5),
+                        center + vec2(5.0, -5.5),
+                    ],
+                    leaf,
+                ));
+                pen.line_segment([center + vec2(-1.0, 0.0), center + vec2(3.3, -0.5)], leaf);
+                ui.label(RichText::new("The Clerk").size(16.0).strong().color(INK));
+                ui.add_space(9.0);
                 if let Some(source) = source {
                     Frame::new()
-                        .fill(CANVAS)
-                        .corner_radius(5)
-                        .inner_margin(egui::Margin::symmetric(7, 3))
+                        .fill(PAPER)
+                        .stroke(Stroke::new(1.0_f32, LINE))
+                        .corner_radius(6)
+                        .inner_margin(egui::Margin::symmetric(9, 3))
                         .show(ui, |ui| {
                             ui.horizontal(|ui| {
-                                ui.label(RichText::new("PDF").small().strong().color(ACCENT));
                                 let filename =
                                     source.file_name().unwrap_or_default().to_string_lossy();
                                 let label = Label::new(RichText::new(filename).strong()).truncate();
                                 ui.add_sized(
-                                    vec2((ui.available_width() - 144.0).clamp(60.0, 245.0), 19.0),
+                                    vec2(ui.available_width().clamp(70.0, 224.0), 18.0),
                                     label,
                                 )
                                 .on_hover_text(source.display().to_string());
+                                if ui
+                                    .add_enabled(
+                                        !app.edit_workspace.inline.has_field(),
+                                        Button::new("×").frame(false),
+                                    )
+                                    .on_hover_text("Return to Home; staged text changes are kept")
+                                    .clicked()
+                                {
+                                    app.go_home();
+                                }
                             });
                         });
                 } else {
@@ -1245,87 +1259,183 @@ fn ribbon(app: &mut Clerk, ui: &mut Ui, source: Option<&Path>) {
                         !app.edit_workspace.has_pending_inline_edit(),
                         Button::new("Open PDF…").frame(false),
                     )
-                    .on_disabled_hover_text("Save or discard the current text draft before opening a different PDF.")
+                    .on_disabled_hover_text(
+                        "Save or discard the text draft before opening a different PDF.",
+                    )
                     .clicked()
                 {
                     app.pick_pdf_to_edit();
                 }
                 if let Some(source) = source {
-                    if quiet(ui, "Copy source path").on_hover_text("Copy the open PDF’s path to the clipboard").clicked() {
-                        ui.ctx().copy_text(source.to_string_lossy().into_owned());
-                    }
-                }
-                if app.edit_workspace.inline.staged_page().is_some()
-                    && (app.job.tool != Tool::Replace || !app.edit_workspace.inline_selected() || app.edit_workspace.viewing())
-                    && ui.button("Resume text draft").on_hover_text("Return to the existing unsaved direct edit").clicked()
-                {
-                    choose_inline_edit(app);
-                }
-                let enabled = !app.edit_workspace.inline.has_field() && app.worker.is_none();
-                if let Some(action) = app.edit_workspace.tool_search.show(ui, enabled) {
-                    match action {
-                        tool_search::SearchAction::EditTextOnPage => choose_inline_edit(app),
-                        tool_search::SearchAction::Tool(tool) => choose_pdf_tool(app, tool),
-                    }
-                }
-            });
-            ui.separator();
-            ui.horizontal_wrapped(|ui| {
-                if app.edit_workspace.viewing {
-                    ui.label(
-                        RichText::new("Read-only document view")
-                            .small()
-                            .color(MUTED),
-                    );
-                    return;
-                }
-                match tool_tab(app.job.tool).unwrap_or(Tab::Edit) {
-                    Tab::Edit => {
-                        let is_text = app.job.tool == Tool::Replace;
-                        let inline = is_text && app.edit_workspace.inline_selected();
-                        if ui.selectable_label(inline, "Edit text on page").clicked() && !inline {
-                            choose_inline_edit(app);
+                    ui.menu_button("Document", |ui| {
+                        if ui.button("Copy source path").clicked() {
+                            ui.ctx().copy_text(source.to_string_lossy().into_owned());
+                            ui.close_menu();
                         }
-                        if ui
-                            .add(Button::new("Find & Replace").selected(is_text && !inline))
-                            .on_hover_text("Replace exact text through the form. A page preview is not required.")
-                            .clicked()
-                            && (!is_text || inline)
-                        {
-                            if app.edit_workspace.inline.has_field() {
-                                app.edit_workspace.confirm_find_switch = true;
-                            } else {
-                                select_find_replace(app);
-                            }
-                        }
-                        commands(app, ui, &EDIT[1..]);
-                    }
-                    Tab::Organize => commands(app, ui, ORGANIZE),
-                    Tab::Protect => commands(app, ui, PROTECT),
-                    Tab::Convert => export_picker(app, ui),
-                    Tab::Tools => {
-                        ui.label(RichText::new("THIS PDF").small().strong().color(MUTED));
-                        commands(app, ui, DOCUMENT_TOOLS);
-                        ui.separator();
-                        ui.label(RichText::new("MULTIPLE FILES").small().strong().color(MUTED));
-                        commands(app, ui, MULTI_DOCUMENT_TOOLS);
-                        if ui.add_enabled(!app.edit_workspace.inline.has_field(), Button::new("Batch tools").frame(false))
-                            .on_hover_text("Open the batch queue with the current PDF selected; no job starts automatically")
-                            .clicked()
-                        {
-                            choose_pdf_tool(app, Tool::Batch);
-                        }
-                    }
-                    Tab::View => {}
+                    });
                 }
             });
         });
 }
 
-pub(super) fn show(app: &mut Clerk, ui: &mut Ui) {
+fn contextual_tools(app: &mut Clerk, ui: &mut Ui) {
+    if app.edit_workspace.viewing {
+        ui.label(
+            RichText::new("Read-only document view")
+                .small()
+                .color(MUTED),
+        );
+        return;
+    }
+    match tool_tab(app.job.tool).unwrap_or(Tab::Edit) {
+        Tab::Edit => {
+            let is_text = app.job.tool == Tool::Replace;
+            let inline = is_text && app.edit_workspace.inline_selected();
+            if ui.selectable_label(inline, "Edit text on page").clicked() && !inline {
+                choose_inline_edit(app);
+            }
+            if ui
+                .add(Button::new("Find & Replace").selected(is_text && !inline))
+                .on_hover_text(
+                    "Replace exact text through the form. A page preview is not required.",
+                )
+                .clicked()
+                && (!is_text || inline)
+            {
+                if app.edit_workspace.inline.has_field() {
+                    app.edit_workspace.confirm_find_switch = true;
+                } else {
+                    select_find_replace(app);
+                }
+            }
+            commands(app, ui, &EDIT[1..]);
+        }
+        Tab::Organize => commands(app, ui, ORGANIZE),
+        Tab::Protect => commands(app, ui, PROTECT),
+        Tab::Convert => export_picker(app, ui),
+        Tab::Tools => {
+            ui.label(RichText::new("THIS PDF").small().strong().color(MUTED));
+            commands(app, ui, DOCUMENT_TOOLS);
+            ui.separator();
+            ui.label(
+                RichText::new("MULTIPLE FILES")
+                    .small()
+                    .strong()
+                    .color(MUTED),
+            );
+            commands(app, ui, MULTI_DOCUMENT_TOOLS);
+            if ui.add_enabled(!app.edit_workspace.inline.has_field(), Button::new("Batch tools").frame(false))
+            .on_hover_text("Open the batch queue with the current PDF selected; no job starts automatically")
+            .clicked()
+        {
+            choose_pdf_tool(app, Tool::Batch);
+        }
+        }
+        Tab::View => {}
+    }
+}
+
+fn toolbar_action(app: &mut Clerk, ui: &mut Ui, source: Option<&Path>, run_key: bool) {
+    if app.edit_workspace.viewing() || app.job.tool == Tool::Batch {
+        return;
+    }
+    app.editor_primary_action(ui, run_key);
+    if source.is_some()
+        && ui
+            .add_enabled(app.worker.is_none(), Button::new("Choose destination"))
+            .on_hover_text("Choose where to save a copy; this does not write the file")
+            .clicked()
+    {
+        app.save_as();
+    }
+}
+
+fn ribbon(app: &mut Clerk, ui: &mut Ui, source: Option<&Path>, run_key: bool) {
+    ui.add_enabled_ui(app.worker.is_none(), |ui| document_tab(app, ui, source));
+    if app.surface != Surface::Workspace {
+        return;
+    }
+    Frame::new()
+        .fill(PAPER)
+        .stroke(Stroke::new(1.0_f32, LINE))
+        .inner_margin(egui::Margin::symmetric(13, 5))
+        .show(ui, |ui| {
+            let width = ui.available_width();
+            ui.set_width(width);
+            let commands = |app: &mut Clerk, ui: &mut Ui| {
+                ui.add_enabled_ui(app.worker.is_none(), |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        let enabled =
+                            !app.edit_workspace.inline.has_field() && app.worker.is_none();
+                        if let Some(action) = app.edit_workspace.tool_search.show(ui, enabled) {
+                            match action {
+                                tool_search::SearchAction::EditTextOnPage => {
+                                    choose_inline_edit(app)
+                                }
+                                tool_search::SearchAction::Tool(tool) => choose_pdf_tool(app, tool),
+                            }
+                        }
+                        ui.separator();
+                        contextual_tools(app, ui);
+                        if app.edit_workspace.inline.staged_page().is_some()
+                            && (app.job.tool != Tool::Replace
+                                || !app.edit_workspace.inline_selected()
+                                || app.edit_workspace.viewing())
+                            && ui
+                                .button("Resume text draft")
+                                .on_hover_text("Return to the existing unsaved direct edit")
+                                .clicked()
+                        {
+                            choose_inline_edit(app);
+                        }
+                    })
+                });
+            };
+            if width >= 1000.0 {
+                ui.horizontal_top(|ui| {
+                    let rail = tool_rail::width(width + 28.0);
+                    ui.add_space((rail - 14.0).max(0.0));
+                    let command_width = (width - rail - 289.0).max(300.0);
+                    ui.allocate_ui_with_layout(
+                        vec2(command_width, 29.0),
+                        Layout::top_down(Align::Min),
+                        |ui| {
+                            ui.set_width(command_width);
+                            commands(app, ui);
+                        },
+                    );
+                    ui.allocate_ui_with_layout(
+                        vec2(ui.available_width(), 34.0),
+                        Layout::right_to_left(Align::Center),
+                        |ui| toolbar_action(app, ui, source, run_key),
+                    );
+                });
+            } else {
+                commands(app, ui);
+                if !app.edit_workspace.viewing() && app.job.tool != Tool::Batch {
+                    ui.allocate_ui_with_layout(
+                        vec2(ui.available_width(), 34.0),
+                        Layout::right_to_left(Align::Center),
+                        |ui| toolbar_action(app, ui, source, run_key),
+                    );
+                }
+            }
+        });
+    if app.status.is_some() || app.worker.is_some() {
+        Frame::new()
+            .fill(PAPER)
+            .inner_margin(egui::Margin::symmetric(14, 5))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                app.editor_action_status(ui);
+            });
+    }
+}
+
+pub(super) fn show(app: &mut Clerk, ui: &mut Ui, run_key: bool) {
     let before = app.job.inputs.first().map(PathBuf::from);
-    ribbon(app, ui, before.as_deref());
-    if !supports(app.job.tool) {
+    ribbon(app, ui, before.as_deref(), run_key);
+    if app.surface != Surface::Workspace || !supports(app.job.tool) {
         app.edit_workspace.tool_search.close(ui.ctx());
         return;
     }
@@ -1337,7 +1447,6 @@ pub(super) fn show(app: &mut Clerk, ui: &mut Ui) {
             ui.label(RichText::new(notice).small().color(MUTED));
         }
     }
-    ui.add_space(8.0);
     let viewport = ui.available_height();
     let body_id = if app.job.tool == Tool::Replace
         && !app.edit_workspace.inline_selected()
@@ -1349,16 +1458,18 @@ pub(super) fn show(app: &mut Clerk, ui: &mut Ui) {
     };
     let width = ui.available_width();
     ui.horizontal_top(|ui| {
+        ui.spacing_mut().item_spacing.x = 0.0;
+        let rail = tool_rail::width(width);
         ui.allocate_ui_with_layout(
-            vec2(tool_rail::WIDTH, viewport.max(100.0)),
+            vec2(rail, viewport.max(100.0)),
             Layout::top_down(Align::Min),
-            |ui| tool_rail::show(app, ui),
+            |ui| tool_rail::show(app, ui, rail, viewport),
         );
         if app.surface != Surface::Workspace || !supports(app.job.tool) {
             app.edit_workspace.tool_search.close(ui.ctx());
             return;
         }
-        let remaining = (width - tool_rail::WIDTH - ui.spacing().item_spacing.x).max(1.0);
+        let remaining = (width - rail).max(1.0);
         ui.allocate_ui_with_layout(
             vec2(remaining, viewport.max(100.0)),
             Layout::top_down(Align::Min),
@@ -1367,7 +1478,9 @@ pub(super) fn show(app: &mut Clerk, ui: &mut Ui) {
                 egui::ScrollArea::vertical()
                     .id_salt(body_id)
                     .auto_shrink([false, false])
-                    .show(ui, |ui| body(app, ui, viewport));
+                    .show(ui, |ui| {
+                        ui.add_enabled_ui(app.worker.is_none(), |ui| body(app, ui, viewport));
+                    });
             },
         );
     });
@@ -1476,24 +1589,42 @@ fn body(app: &mut Clerk, ui: &mut Ui, viewport: f32) {
         }
     }
     let width = ui.available_width();
-    if width >= 740.0 {
-        // Leave the entire right edge for page navigation. Contextual options
-        // sit between the tool rail and the canvas, not over the document.
-        let settings = (width * 0.23).clamp(224.0, 278.0);
-        let canvas = width - settings - ui.spacing().item_spacing.x;
-        let pane_height = viewport.clamp(180.0, 850.0);
+    if width >= 660.0 {
+        let settings = (width * 0.235).clamp(220.0, 292.0);
+        let canvas = (width - settings - 1.0).max(1.0);
+        let pane_height = viewport.clamp(180.0, 1000.0);
         ui.horizontal_top(|ui| {
-            ui.allocate_ui_with_layout(vec2(settings, 0.0), Layout::top_down(Align::Min), |ui| {
-                ui.set_width(settings);
-                inspector(app, ui);
-            });
+            ui.spacing_mut().item_spacing.x = 0.0;
             ui.allocate_ui_with_layout(
                 vec2(canvas, pane_height),
                 Layout::top_down(Align::Min),
                 |ui| {
                     ui.set_width(canvas);
-                    app.edit_workspace
-                        .document(ui, &source, saved.as_deref(), viewport, true);
+                    app.edit_workspace.document(
+                        ui,
+                        &source,
+                        saved.as_deref(),
+                        viewport,
+                        canvas >= 457.0,
+                    );
+                },
+            );
+            ui.allocate_ui_with_layout(
+                vec2(settings, pane_height),
+                Layout::top_down(Align::Min),
+                |ui| {
+                    ui.set_width(settings);
+                    Frame::new()
+                        .fill(PAPER)
+                        .stroke(Stroke::new(1.0_f32, LINE))
+                        .show(ui, |ui| {
+                            ui.set_min_height(pane_height - 2.0);
+                            egui::ScrollArea::vertical()
+                                .id_salt("document-inspector")
+                                .max_height(pane_height - 2.0)
+                                .auto_shrink([false, false])
+                                .show(ui, |ui| inspector(app, ui));
+                        });
                 },
             );
         });
@@ -1606,7 +1737,7 @@ mod tests {
 
         let layout = frame(&mut app, &ctx, vec![]);
         assert!(position(&layout, "Search tools").is_some());
-        click(&mut app, &ctx, &layout, "Tools");
+        click(&mut app, &ctx, &layout, "More tools");
         assert!(app.job.tool == Tool::Optimize);
         assert_eq!(
             app.job.inputs.first().map(Path::new),
@@ -1777,9 +1908,9 @@ mod tests {
         for name in [
             "Sample document.pdf",
             "Home",
-            "Edit",
+            "Edit PDF",
             "View",
-            "Protect",
+            "Protect PDF",
             "Find & Replace",
             "Save a copy",
         ] {
@@ -1805,7 +1936,7 @@ mod tests {
         assert!(app.job.tool == Tool::Excel);
         assert!(app.job.output.ends_with(".xlsx"));
         let output = frame(&mut app, &ctx, vec![]);
-        click(&mut app, &ctx, &output, "Edit");
+        click(&mut app, &ctx, &output, "Edit PDF");
         app.job.find_text = "Keep this draft".into();
         app.job.pages = "1".into();
         app.job.output = folder
@@ -1819,7 +1950,7 @@ mod tests {
         let output = frame(&mut app, &ctx, vec![]);
         assert!(position(&output, "Read-only document view").is_some());
         assert!(position(&output, "Save a copy").is_none());
-        click(&mut app, &ctx, &output, "Edit");
+        click(&mut app, &ctx, &output, "Edit PDF");
         assert!(!app.edit_workspace.viewing());
         assert!(app.job.tool == Tool::Replace);
         assert_eq!(app.job.find_text, "Keep this draft");
@@ -1892,7 +2023,7 @@ mod tests {
         let width = 720.0;
         let initial = frame_at(&mut app, &ctx, width, vec![]);
         let (fit, fit_clip) = mesh(&initial).context("The fitted document is not visible")?;
-        assert!(position(&initial, "Pages").is_some_and(|p| p.x > fit.center().x));
+        assert!(position(&initial, "Pages").is_some_and(|p| p.x < fit.center().x));
         assert!(fit.width() < fit_clip.width());
         click_at(&mut app, &ctx, width, &initial, "+");
         let zoomed = frame_at(&mut app, &ctx, width, vec![]);
@@ -1947,7 +2078,7 @@ mod tests {
             egui::ColorImage::new([20, 28], Color32::WHITE),
             egui::TextureOptions::LINEAR,
         ));
-        assert!(app.edit_workspace.cover_for(&source).is_some());
+        let texture_id = app.edit_workspace.cover_for(&source).unwrap().id();
         assert!(app
             .edit_workspace
             .cover_for(Path::new("elsewhere.pdf"))
@@ -1955,8 +2086,23 @@ mod tests {
         let ticket = app.edit_workspace.ticket;
         app.job.pages = "3".into();
         let output = frame_at(&mut app, &ctx, 1280.0, vec![]);
-        assert!(position(&output, "Hide pages").is_some());
-        click_at(&mut app, &ctx, 1280.0, &output, "Page 2");
+        let page = output
+            .shapes
+            .iter()
+            .find_map(|part| match &part.shape {
+                Shape::Mesh(mesh) if mesh.texture_id == texture_id => Some(mesh.calc_bounds()),
+                _ => None,
+            })
+            .unwrap();
+        let rail = position(&output, "Edit PDF").unwrap();
+        let pages = position(&output, "Pages").unwrap();
+        let inspector = position(&output, "Text").unwrap();
+        let save = position(&output, "Save edited copy").unwrap();
+        let below = position(&output, "Hide pages").unwrap();
+        assert!(rail.x < pages.x && pages.x < page.left());
+        assert!(inspector.x > page.right());
+        assert!(save.y < page.top() && below.y > page.bottom());
+        click_at(&mut app, &ctx, 1280.0, &output, "2");
         assert_eq!(app.edit_workspace.page, 2);
         assert_eq!(app.edit_workspace.ticket, ticket);
         assert_eq!(app.job.pages, "3");
@@ -1965,7 +2111,7 @@ mod tests {
         click_at(&mut app, &ctx, 1280.0, &output, "Hide pages");
         assert!(app.edit_workspace.pages_hidden);
         let output = frame_at(&mut app, &ctx, 1280.0, vec![]);
-        assert!(position(&output, "Page 3").is_none());
+        assert!(position(&output, "3").is_none());
         assert_eq!(
             fs::read(&source).unwrap(),
             b"fixture, preview supplied by test"

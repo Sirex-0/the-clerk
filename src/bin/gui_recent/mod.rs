@@ -16,10 +16,11 @@ use eframe::egui::{
 };
 use tempfile::NamedTempFile;
 
+use super::gui_theme::{HOVER, IVORY, SURFACE};
 use super::{ACCENT, ERROR, INK, LINE, MUTED, SELECTED, SHEET};
 
 const LIMIT: usize = 12;
-const HOME_LIMIT: usize = 6;
+const HOME_LIMIT: usize = 5;
 const MAX_PATH_LEN: usize = 16 * 1024;
 const MAX_FILE_LEN: usize = MAGIC.len() + 1 + LIMIT * (4 + MAX_PATH_LEN);
 const MAGIC: &[u8] = b"The Clerk recent files\x01";
@@ -462,89 +463,107 @@ impl RecentFiles {
         }
     }
 
+    pub(super) fn open_history(&mut self) {
+        self.visible = true;
+    }
+
+    pub(super) fn entry_count(&self) -> usize {
+        self.entries.len()
+    }
+
+    pub(super) fn folders(&self) -> Vec<PathBuf> {
+        let mut folders: Vec<PathBuf> = Vec::new();
+        for parent in self.entries.iter().filter_map(|file| file.parent()) {
+            if !folders.iter().any(|old| same_path(old, parent)) {
+                folders.push(parent.to_owned());
+            }
+        }
+        folders
+    }
+
     pub(super) fn home_section(&mut self, ui: &mut Ui, can_open: bool) {
-        ui.horizontal(|ui| {
-            ui.label(RichText::new("Recent files").size(20.0).strong().color(INK));
-            if self.worker.is_some() && !self.entries.is_empty() {
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if ui
-                        .button(RichText::new("Manage history").color(ACCENT))
-                        .on_hover_text("View, forget, or clear recent paths on this device")
-                        .clicked()
-                    {
-                        self.visible = true;
+        let mut selected = None;
+        Frame::new()
+            .fill(SURFACE)
+            .stroke(Stroke::new(1.0_f32, LINE))
+            .corner_radius(13)
+            .inner_margin(14)
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    let (clock, _) = ui.allocate_exact_size(vec2(21.0, 21.0), Sense::hover());
+                    let center = clock.center();
+                    let pen = Stroke::new(1.5_f32, ACCENT);
+                    ui.painter().circle_stroke(center, 8.0, pen);
+                    ui.painter()
+                        .line_segment([center - vec2(0.0, 4.5), center], pen);
+                    ui.painter()
+                        .line_segment([center, center + vec2(3.5, 1.5)], pen);
+                    ui.label(RichText::new("Recent files").size(18.0).strong().color(INK));
+                    if self.worker.is_some() && !self.entries.is_empty() {
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if ui
+                                .add(Button::new("View all").frame(false))
+                                .on_hover_text("Open and manage file history on this device")
+                                .clicked()
+                            {
+                                self.visible = true;
+                            }
+                        });
                     }
                 });
-            }
-        });
-        ui.add_space(6.0);
-        if self.loading || self.checking {
-            ui.horizontal(|ui| {
-                ui.spinner();
-                ui.label(
-                    RichText::new(if self.loading {
-                        "Loading file history…"
-                    } else {
-                        "Checking this file…"
-                    })
-                    .small()
-                    .color(MUTED),
-                );
-            });
-        }
-        if let Some(issue) = self.issue {
-            ui.label(RichText::new(issue).small().color(ERROR));
-        }
-        if self.entries.is_empty() {
-            if !self.loading && self.issue.is_none() {
-                Frame::new()
-                    .fill(SHEET)
-                    .stroke(Stroke::new(1.0_f32, LINE))
-                    .corner_radius(9)
-                    .inner_margin(13)
-                    .show(ui, |ui| {
-                        ui.set_min_width(ui.available_width());
+                ui.add_space(7.0);
+                ui.separator();
+                if self.loading || self.checking {
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.label(
+                            RichText::new(if self.loading {
+                                "Loading file history…"
+                            } else {
+                                "Checking this file…"
+                            })
+                            .small()
+                            .color(MUTED),
+                        );
+                    });
+                }
+                if let Some(issue) = self.issue {
+                    ui.label(RichText::new(issue).small().color(ERROR));
+                }
+                if self.entries.is_empty() {
+                    if !self.loading && self.issue.is_none() {
+                        ui.add_space(10.0);
                         ui.label(RichText::new("No recent files yet.").color(INK));
                         ui.label(
-                            RichText::new("Open a file to see it here.")
+                            RichText::new("Open a local file to see it here.")
                                 .small()
                                 .color(MUTED),
                         );
-                    });
-            }
-            return;
-        }
-
-        let width = ui.available_width();
-        let columns = if width >= 510.0 {
-            3
-        } else if width >= 318.0 {
-            2
-        } else {
-            1
-        };
-        let gap = ui.spacing().item_spacing.x;
-        let card_width = ((width - gap * (columns - 1) as f32) / columns as f32).floor();
-        let ready = can_open && !self.checking && self.worker.is_some();
-        let paths = &self.entries[..self.entries.len().min(HOME_LIMIT)];
-        let mut selected = None;
-        ui.add_enabled_ui(ready, |ui| {
-            for row in paths.chunks(columns) {
-                ui.horizontal(|ui| {
-                    for path in row {
+                        ui.add_space(10.0);
+                    }
+                    return;
+                }
+                let ready = can_open && !self.checking && self.worker.is_some();
+                ui.add_enabled_ui(ready, |ui| {
+                    let width = ui.available_width();
+                    let paths = &self.entries[..self.entries.len().min(HOME_LIMIT)];
+                    for (n, path) in paths.iter().enumerate() {
+                        if n != 0 {
+                            ui.separator();
+                        }
                         let thumbnail = self
                             .previews
                             .iter()
                             .find_map(|(file, image)| same_path(file, path).then_some(image));
                         ui.push_id(path, |ui| {
-                            if recent_card(ui, path, thumbnail, card_width).clicked() {
+                            if recent_row(ui, path, thumbnail, width).clicked() {
                                 selected = Some(path.clone());
                             }
                         });
                     }
                 });
-            }
-        });
+            });
         if let Some(path) = selected {
             self.request_open(path);
         }
@@ -647,60 +666,52 @@ impl RecentFiles {
     }
 }
 
-fn recent_card(
+fn recent_row(
     ui: &mut Ui,
     path: &Path,
     thumbnail: Option<&TextureHandle>,
     width: f32,
 ) -> egui::Response {
-    let preview_h = (width * 0.52).clamp(78.0, 105.0);
-    let height = preview_h + 48.0;
-    let (rect, response) = ui.allocate_exact_size(vec2(width, height), Sense::click());
-    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let (rect, response) = ui.allocate_exact_size(vec2(width, 51.0), Sense::click());
+    let file = path.file_name().unwrap_or_default().to_string_lossy();
     let folder = path
         .parent()
         .and_then(Path::file_name)
-        .map(|part| part.to_string_lossy())
+        .map(|p| p.to_string_lossy())
         .unwrap_or_else(|| "Root folder".into());
     response.widget_info(|| {
         egui::WidgetInfo::labeled(
             egui::WidgetType::Button,
             ui.is_enabled(),
-            format!("Open {name}"),
+            format!("Open {file}"),
         )
     });
     if ui.is_rect_visible(rect) {
-        let highlighted = response.hovered() || response.has_focus();
-        let border = if highlighted { ACCENT } else { LINE };
+        let hovering = response.hovered();
+        let focus = response.has_focus();
         let painter = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
+        if hovering || focus {
+            painter.rect_filled(rect, 7, HOVER);
+        }
+        if focus {
+            painter.rect_stroke(rect, 7, Stroke::new(1.5_f32, ACCENT), StrokeKind::Inside);
+        }
+        let cover = Rect::from_min_size(rect.min + vec2(5.0, 4.0), vec2(44.0, 43.0));
         painter.rect(
-            rect,
-            9,
-            SHEET,
-            Stroke::new(
-                if response.has_focus() {
-                    2.0_f32
-                } else {
-                    1.0_f32
-                },
-                border,
-            ),
+            cover,
+            6,
+            IVORY,
+            Stroke::new(1.0_f32, LINE),
             StrokeKind::Inside,
         );
-        let stage = Rect::from_min_size(
-            rect.min + vec2(7.0, 7.0),
-            vec2(width - 14.0, preview_h - 7.0),
-        );
-        painter.rect_filled(stage, 6, Color32::from_rgb(242, 246, 251));
         if let Some(image) = thumbnail {
             let size = image.size_vec2();
-            let fit = ((stage.width() - 18.0).max(1.0) / size.x)
-                .min((stage.height() - 12.0).max(1.0) / size.y);
-            let document = Rect::from_center_size(stage.center(), size * fit);
+            let fit = (34.0 / size.x).min(37.0 / size.y);
+            let document = Rect::from_center_size(cover.center(), size * fit);
             painter.rect_filled(
-                document.translate(vec2(1.0, 2.0)),
-                2,
-                Color32::from_black_alpha(18),
+                document.translate(vec2(1.0, 1.0)),
+                1,
+                Color32::from_black_alpha(20),
             );
             painter.image(
                 image.id(),
@@ -708,66 +719,66 @@ fn recent_card(
                 Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
                 Color32::WHITE,
             );
-            painter.rect_stroke(document, 2, Stroke::new(1.0_f32, LINE), StrokeKind::Outside);
+            painter.rect_stroke(document, 1, Stroke::new(1.0_f32, LINE), StrokeKind::Outside);
         } else {
+            let doc = Rect::from_center_size(cover.center(), vec2(19.0, 25.0));
+            painter.rect(
+                doc,
+                1,
+                SURFACE,
+                Stroke::new(1.0_f32, MUTED),
+                StrokeKind::Inside,
+            );
+            for y in [7.0, 11.0, 15.0] {
+                let p = doc.min + vec2(4.0, y);
+                painter.line_segment([p, p + vec2(11.0, 0.0)], Stroke::new(1.0_f32, LINE));
+            }
+        }
+        let x = rect.left() + 60.0;
+        let text_width = (width - if width >= 260.0 { 125.0 } else { 84.0 }).max(22.0);
+        for (dy, string, size, color) in [
+            (7.0, file.into_owned(), 13.5, INK),
+            (27.0, folder.into_owned(), 11.5, MUTED),
+        ] {
+            let mut layout = egui::text::LayoutJob::simple(
+                string,
+                FontId::proportional(size),
+                color,
+                text_width,
+            );
+            layout.wrap.max_rows = 1;
+            layout.wrap.break_anywhere = true;
+            painter.galley(pos2(x, rect.top() + dy), painter.layout_job(layout), color);
+        }
+        if width >= 260.0 {
             let kind: String = path
                 .extension()
-                .and_then(|part| part.to_str())
+                .and_then(|ext| ext.to_str())
                 .unwrap_or("file")
                 .chars()
                 .take(5)
                 .collect::<String>()
                 .to_ascii_uppercase();
-            let cover = Rect::from_center_size(stage.center(), vec2(44.0, 54.0));
-            painter.rect_filled(
-                cover.translate(vec2(1.0, 2.0)),
-                4,
-                Color32::from_black_alpha(14),
-            );
-            painter.rect(
-                cover,
-                4,
-                Color32::WHITE,
-                Stroke::new(1.0_f32, LINE),
-                StrokeKind::Inside,
-            );
-            let badge = Rect::from_center_size(cover.center() + vec2(0.0, 4.0), vec2(37.0, 19.0));
+            let badge =
+                Rect::from_center_size(rect.right_center() - vec2(43.0, 0.0), vec2(36.0, 18.0));
             painter.rect_filled(badge, 4, SELECTED);
             painter.text(
                 badge.center(),
                 Align2::CENTER_CENTER,
                 kind,
-                FontId::monospace(10.0),
+                FontId::proportional(9.5),
                 ACCENT,
             );
-            let row = cover.left_top() + vec2(9.0, 11.0);
-            painter.line_segment([row, row + vec2(17.0, 0.0)], Stroke::new(1.4_f32, LINE));
         }
-        let x = rect.left() + 10.0;
-        let text_width = (width - 35.0).max(36.0);
-        for (offset, text, size, color) in [
-            (7.0, name.into_owned(), 13.5, INK),
-            (26.0, folder.into_owned(), 11.5, MUTED),
-        ] {
-            let mut job =
-                egui::text::LayoutJob::simple(text, FontId::proportional(size), color, text_width);
-            job.wrap.max_rows = 1;
-            job.wrap.break_anywhere = true;
-            painter.galley(
-                pos2(x, rect.top() + preview_h + offset),
-                painter.layout_job(job),
-                color,
-            );
-        }
-        let arrow = pos2(rect.right() - 12.0, rect.bottom() - 24.0);
+        let arrow = rect.right_center() - vec2(9.0, 0.0);
         painter.add(egui::Shape::line(
             vec![arrow - vec2(4.0, 4.0), arrow, arrow + vec2(-4.0, 4.0)],
-            Stroke::new(1.35_f32, if highlighted { ACCENT } else { MUTED }),
+            Stroke::new(1.4_f32, ACCENT),
         ));
     }
     response
         .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .on_hover_text(path.display().to_string())
+        .on_hover_text("Open this local file")
 }
 
 #[cfg(test)]
@@ -819,8 +830,8 @@ mod tests {
         );
         let first = recent.entries[0].clone();
         recent.remember_page_preview(&first, &preview);
-        let seventh = recent.entries[6].clone();
-        recent.remember_page_preview(&seventh, &preview);
+        let sixth = recent.entries[5].clone();
+        recent.remember_page_preview(&sixth, &preview);
         assert_eq!(recent.previews.len(), 1);
 
         let frame = home_frame(&ctx, &mut recent, default_input());
@@ -840,8 +851,10 @@ mod tests {
                     "forms" => shown_folders += 1,
                     name if name.starts_with("input-") => {
                         if cover_click.is_none() {
-                            cover_click =
-                                Some(text.visual_bounding_rect().center() - vec2(0.0, 42.0));
+                            cover_click = Some(pos2(
+                                text.visual_bounding_rect().left() - 34.0,
+                                text.visual_bounding_rect().center().y,
+                            ));
                         }
                         filenames.push(name);
                     }
@@ -856,8 +869,7 @@ mod tests {
                 "input-2.pdf",
                 "input-3.pdf",
                 "input-4.pdf",
-                "input-5.pdf",
-                "input-6.pdf"
+                "input-5.pdf"
             ]
         );
         assert_eq!(shown_folders, HOME_LIMIT);
@@ -908,13 +920,13 @@ mod tests {
     }
 
     #[test]
-    fn focused_document_card_activates_on_enter() {
+    fn focused_document_row_activates_on_enter() {
         let ctx = egui::Context::default();
         let path = Path::new("/fake/form.pdf");
         let mut card = None;
         let _ = ctx.run(egui::RawInput::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
-                card = Some(recent_card(ui, path, None, 180.0).id);
+                card = Some(recent_row(ui, path, None, 180.0).id);
             });
         });
         ctx.memory_mut(|mem| mem.request_focus(card.unwrap()));
@@ -933,7 +945,7 @@ mod tests {
             },
             |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
-                    let response = recent_card(ui, path, None, 180.0);
+                    let response = recent_row(ui, path, None, 180.0);
                     assert!(response.has_focus());
                     activated |= response.clicked();
                 });

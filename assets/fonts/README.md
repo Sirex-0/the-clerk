@@ -6,3 +6,5 @@ Inter Regular is the unmodified TrueType font from the [Inter v4.1 release](http
 - Font SHA-256: `40d692fce188e4471e2b3cba937be967878f631ad3ebbbdcd587687c7ebe0c82`
 
 It is used for the app interface only. It does not replace any fonts embedded in PDF documents.
+
+The Home heading uses Playfair Display Bold 1.203. See [its SIL Open Font License](PlayfairDisplay-OFL.txt). The bundled font SHA-256 is `4f3b87b5aa297eed5e5a48dbd9941356ca0313d4725b02c29a298cb042b7b31b`.

@@ -21,6 +21,8 @@ pub mod text_edit;
 pub mod thumbnails;
 #[cfg(feature = "desktop")]
 pub mod ui_font;
+#[cfg(feature = "desktop")]
+pub mod ui_theme;
 
 #[cfg(feature = "windows-setup")]
 pub mod windows_setup;

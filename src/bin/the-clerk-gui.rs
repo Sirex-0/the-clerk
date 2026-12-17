@@ -24,16 +24,13 @@ mod gui_organizer;
 mod gui_prereqs;
 mod gui_recent;
 
-const INK: Color32 = Color32::from_rgb(24, 34, 48);
-const MUTED: Color32 = Color32::from_rgb(83, 98, 118);
-const ACCENT: Color32 = Color32::from_rgb(28, 88, 216);
-const SELECTED: Color32 = Color32::from_rgb(232, 240, 255);
-const SHEET: Color32 = Color32::WHITE;
-const CANVAS: Color32 = Color32::from_rgb(247, 249, 252);
-const LINE: Color32 = Color32::from_rgb(220, 228, 239);
-const ERROR: Color32 = Color32::from_rgb(160, 41, 30);
-// Rendered directly from the uploaded assets/the-clerk.svg. Both the window
-// icon and the in-app texture use this same bundled raster.
+use gui_theme::{
+    install as configure, CHARCOAL as INK, DISABLED, ERROR, ERROR_FILL, FOREST as ACCENT,
+    FOREST_ACTIVE, FOREST_HOVER, HOVER, IVORY as CANVAS, LINE, MUTED, SAGE as SELECTED,
+    SURFACE as SHEET,
+};
+use the_clerk::ui_theme as gui_theme;
+// The native icon and the in-app mark use the same user-approved bundled raster.
 fn clerk_icon() -> &'static egui::IconData {
     static ICON: OnceLock<egui::IconData> = OnceLock::new();
     ICON.get_or_init(|| {
@@ -707,6 +704,7 @@ struct Clerk {
     close_when_done: bool,
     tool_rail: ToolRail,
     home_all_tools: bool,
+    home: gui_home::State,
     logo: Option<egui::TextureHandle>,
     organizer: gui_organizer::Organizer,
     batch: gui_batch::BatchPanel,
@@ -1078,62 +1076,40 @@ impl Clerk {
     }
 
     fn navigation(&mut self, ui: &mut Ui) {
-        ui.horizontal(|ui| {
-            let texture = self.logo.get_or_insert_with(|| {
-                let icon = clerk_icon();
-                ui.ctx().load_texture(
-                    "The Clerk logo",
-                    egui::ColorImage::from_rgba_unmultiplied(
-                        [icon.width as usize, icon.height as usize],
-                        &icon.rgba,
-                    ),
-                    egui::TextureOptions::LINEAR,
-                )
-            });
-            ui.image((texture.id(), vec2(32.0, 32.0)));
-            ui.label(RichText::new("The Clerk").size(23.0).strong().color(INK));
-        });
-        ui.add_space(12.0);
-        ui.spacing_mut().item_spacing.y = 2.0;
-        ui.visuals_mut().widgets.inactive.weak_bg_fill = SHEET;
-        ui.visuals_mut().widgets.hovered.weak_bg_fill = CANVAS;
-        ui.visuals_mut().widgets.active.weak_bg_fill = SELECTED;
         let home = self.surface == Surface::Home;
-        if ui
-            .add(
-                Button::new(RichText::new("Home").size(15.0).strong().color(ACCENT))
-                    .min_size(vec2(ui.available_width(), 34.0))
-                    .corner_radius(7)
-                    .fill(if home { SELECTED } else { SHEET })
-                    .stroke(Stroke::NONE),
-            )
-            .clicked()
-            && !home
-        {
-            self.go_home();
-        }
-        ui.add_space(4.0);
+        ui.spacing_mut().item_spacing.y = 3.0;
         if home {
-            ui.add_space(8.0);
-            ui.label(RichText::new("SHORTCUTS").size(11.0).strong().color(MUTED));
-            for (tool, label) in [
-                (Tool::FromJpg, "Create PDF"),
-                (Tool::Merge, "Merge PDFs"),
-                (Tool::ResizeImage, "Image tools"),
-            ] {
-                if quiet_nav(ui, label, "").clicked() {
-                    self.choose_tool(tool);
-                }
-            }
-            ui.add_space(12.0);
-            let indicator = if self.home_all_tools { "−" } else { "+" };
-            if quiet_nav(ui, "All tools", indicator).clicked() {
-                self.home_all_tools = !self.home_all_tools;
-            }
-            if !self.home_all_tools {
+            if !gui_home::navigation(self, ui) || self.surface != Surface::Home {
                 return;
             }
         } else {
+            ui.horizontal(|ui| {
+                let texture = self.logo.get_or_insert_with(|| {
+                    let icon = clerk_icon();
+                    ui.ctx().load_texture(
+                        "The Clerk logo",
+                        egui::ColorImage::from_rgba_unmultiplied(
+                            [icon.width as usize, icon.height as usize],
+                            &icon.rgba,
+                        ),
+                        egui::TextureOptions::LINEAR,
+                    )
+                });
+                ui.image((texture.id(), vec2(32.0, 32.0)));
+                ui.label(RichText::new("The Clerk").size(23.0).strong().color(INK));
+            });
+            ui.add_space(10.0);
+            if ui
+                .add(
+                    Button::new("Home")
+                        .min_size(vec2(ui.available_width(), 34.0))
+                        .frame(false),
+                )
+                .clicked()
+            {
+                self.go_home();
+                return;
+            }
             self.recents.nav_button(ui);
             ui.add_space(7.0);
             ui.label(RichText::new("ALL TOOLS").size(11.0).strong().color(MUTED));
@@ -1203,11 +1179,7 @@ impl Clerk {
         let tool = self.job.tool;
         if self.job.inputs.is_empty() {
             let hovering = ui.ctx().input(|i| !i.raw.hovered_files.is_empty());
-            let fill = if hovering {
-                SELECTED
-            } else {
-                Color32::from_rgb(239, 244, 252)
-            };
+            let fill = if hovering { SELECTED } else { HOVER };
             Frame::new()
                 .fill(fill)
                 .corner_radius(10)
@@ -1903,9 +1875,7 @@ impl Clerk {
             });
     }
 
-    // Keep the action, any error and its remedy visible even when a long
-    // source list or a small window requires scrolling the editor.
-    fn actions(&mut self, ui: &mut Ui, run_key: bool) {
+    fn action_messages(&mut self, ui: &mut Ui) -> bool {
         if self.worker.is_some() {
             ui.horizontal_wrapped(|ui| {
                 ui.spinner();
@@ -1914,11 +1884,11 @@ impl Clerk {
                     self.close_when_done = false;
                 }
             });
-            return;
+            return true;
         }
         if let Some(Err(error)) = &self.status {
             Frame::new()
-                .fill(Color32::from_rgb(255, 241, 241))
+                .fill(ERROR_FILL)
                 .inner_margin(10)
                 .corner_radius(6)
                 .show(ui, |ui| {
@@ -1940,6 +1910,10 @@ impl Clerk {
             ui.label(RichText::new(note).small().color(MUTED));
             ui.add_space(4.0);
         }
+        false
+    }
+
+    fn action_spec(&self) -> Option<(&'static str, Option<&'static str>)> {
         let job = &self.job;
         let action = match job.tool {
             Tool::Optimize => "Optimize PDF",
@@ -1960,7 +1934,7 @@ impl Clerk {
             Tool::RemoveBackground => "Save PNG",
             Tool::Ocr => "Make searchable",
             Tool::ImagePreset => "Save under limit",
-            Tool::Batch => return,
+            Tool::Batch => return None,
             Tool::FromJpg | Tool::FromOffice | Tool::FromHtml => "Create PDF",
             Tool::Jpg => "Export JPGs",
             Tool::Word => "Export DOCX",
@@ -2008,6 +1982,93 @@ impl Clerk {
         } else {
             None
         };
+        Some((action, missing))
+    }
+
+    fn action_shortcut() -> &'static str {
+        if cfg!(target_os = "macos") {
+            "Cmd+Enter"
+        } else {
+            "Ctrl+Enter"
+        }
+    }
+
+    fn saved_action_info(&self, ui: &mut Ui) {
+        ui.label(RichText::new("Saved").strong().color(ACCENT));
+        if ui
+            .button("Copy path")
+            .on_hover_text(&self.job.output)
+            .clicked()
+        {
+            ui.ctx().copy_text(self.job.output.clone());
+        }
+    }
+
+    fn submit_action(&mut self, ui: &Ui, submit: bool, missing: Option<&str>) {
+        if submit && ui.is_enabled() {
+            self.status = if let Some(issue) = missing {
+                Some(Err(anyhow::anyhow!("{issue}")))
+            } else {
+                self.start(ui.ctx()).err().map(Err)
+            };
+        }
+    }
+
+    // The document editor places this single real action in its ribbon.
+    fn editor_primary_action(&mut self, ui: &mut Ui, run_key: bool) {
+        let Some((label, missing)) = self.action_spec() else {
+            return;
+        };
+        let busy = self.worker.is_some();
+        let enabled = !busy && missing.is_none();
+        let response = ui
+            .scope(|ui| {
+                let widgets = &mut ui.visuals_mut().widgets;
+                widgets.inactive.weak_bg_fill = if enabled { ACCENT } else { DISABLED };
+                widgets.hovered.weak_bg_fill = FOREST_HOVER;
+                widgets.active.weak_bg_fill = FOREST_ACTIVE;
+                let color = if enabled { Color32::WHITE } else { INK };
+                ui.add_enabled(
+                    enabled,
+                    Button::new(RichText::new(label).strong().color(color))
+                        .min_size(vec2(0.0, 32.0))
+                        .stroke(Stroke::NONE)
+                        .corner_radius(6),
+                )
+            })
+            .inner
+            .on_hover_text(Self::action_shortcut())
+            .on_disabled_hover_text(if busy {
+                "Wait for the current operation to finish."
+            } else {
+                missing.unwrap_or_default()
+            });
+        if response.has_focus() {
+            ui.painter().rect_stroke(
+                response.rect.expand(2.0),
+                8,
+                Stroke::new(1.5_f32, ACCENT),
+                egui::StrokeKind::Outside,
+            );
+        }
+        self.submit_action(ui, !busy && (response.clicked() || run_key), missing);
+    }
+
+    fn editor_action_status(&mut self, ui: &mut Ui) {
+        if !self.action_messages(ui) && matches!(self.status, Some(Ok(_))) {
+            ui.horizontal_wrapped(|ui| self.saved_action_info(ui));
+        }
+    }
+
+    // Keep the action, any error and its remedy visible even when a long
+    // source list or a small window requires scrolling a standalone tool.
+    fn actions(&mut self, ui: &mut Ui, run_key: bool) {
+        if self.action_messages(ui) {
+            return;
+        }
+        let Some((action, missing)) = self.action_spec() else {
+            return;
+        };
         let mut submit = run_key;
         ui.horizontal(|ui| {
             let available = (ui.available_width() - 152.0).max(60.0);
@@ -2016,10 +2077,7 @@ impl Clerk {
                 Layout::left_to_right(Align::Center),
                 |ui| {
                     if matches!(self.status, Some(Ok(_))) {
-                        ui.label(RichText::new("Saved").strong().color(ACCENT));
-                        if ui.button("Copy path").on_hover_text(&job.output).clicked() {
-                            ui.ctx().copy_text(job.output.clone());
-                        }
+                        self.saved_action_info(ui);
                     } else {
                         ui.add(
                             Label::new(
@@ -2034,19 +2092,12 @@ impl Clerk {
                 },
             );
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let shortcut = if cfg!(target_os = "macos") {
-                    "Cmd+Enter"
-                } else {
-                    "Ctrl+Enter"
-                };
                 submit |= primary(ui, action, missing.is_none())
-                    .on_hover_text(shortcut)
+                    .on_hover_text(Self::action_shortcut())
                     .clicked();
             });
         });
-        if submit {
-            self.status = self.start(ui.ctx()).err().map(Err);
-        }
+        self.submit_action(ui, submit, missing);
     }
 
     fn show(&mut self, ctx: &egui::Context) {
@@ -2105,24 +2156,33 @@ impl Clerk {
         let uses_editor =
             self.surface == Surface::Workspace && gui_edit_workspace::supports(self.job.tool);
         if !uses_editor {
+            let home_navigation = self.surface == Surface::Home;
+            let rail_width = if home_navigation {
+                (ctx.screen_rect().width() * 0.145).clamp(156.0, 244.0)
+            } else {
+                190.0
+            };
             egui::SidePanel::left("tools")
-                .exact_width(190.0)
+                .exact_width(rail_width)
                 .resizable(false)
                 .frame(
                     Frame::new()
-                        .fill(SHEET)
-                        .inner_margin(egui::Margin::symmetric(14, 20)),
+                        .fill(if home_navigation {
+                            gui_theme::IVORY
+                        } else {
+                            SHEET
+                        })
+                        .stroke(Stroke::new(1.0_f32, LINE))
+                        .inner_margin(egui::Margin::symmetric(13, 17)),
                 )
                 .show(ctx, |ui| {
                     ScrollArea::vertical()
                         .id_salt("navigation")
-                        .scroll_bar_visibility(
-                            egui::scroll_area::ScrollBarVisibility::AlwaysVisible,
-                        )
                         .show(ui, |ui| ui.add_enabled_ui(idle, |ui| self.navigation(ui)));
                 });
         }
         if self.surface == Surface::Workspace
+            && !uses_editor
             && self.job.tool != Tool::Batch
             && !self.edit_workspace.viewing()
         {
@@ -2138,11 +2198,22 @@ impl Clerk {
                     ui.add_enabled_ui(!reopened, |ui| self.actions(ui, run_key));
                 });
         }
+        let outer_margin = if uses_editor {
+            egui::Margin::ZERO
+        } else if self.surface == Surface::Home {
+            egui::Margin::symmetric(20, 19)
+        } else {
+            egui::Margin::symmetric(28, 24)
+        };
         egui::CentralPanel::default()
             .frame(
                 Frame::new()
-                    .fill(CANVAS)
-                    .inner_margin(egui::Margin::symmetric(28, 24)),
+                    .fill(if self.surface == Surface::Home {
+                        gui_theme::IVORY
+                    } else {
+                        CANVAS
+                    })
+                    .inner_margin(outer_margin),
             )
             .show(ctx, |ui| {
                 if self.surface == Surface::Home {
@@ -2150,13 +2221,7 @@ impl Clerk {
                         .id_salt("home-dashboard")
                         .show(ui, |ui| gui_home::show(self, ui, idle));
                 } else if gui_edit_workspace::supports(self.job.tool) {
-                    ScrollArea::vertical()
-                        .id_salt("document-workspace")
-                        .show(ui, |ui| {
-                            ui.add_enabled_ui(self.worker.is_none(), |ui| {
-                                gui_edit_workspace::show(self, ui)
-                            });
-                        });
+                    gui_edit_workspace::show(self, ui, run_key);
                 } else {
                     ScrollArea::vertical().id_salt("workspace").show(ui, |ui| {
                         if self.job.tool == Tool::Batch {
@@ -2275,44 +2340,31 @@ fn masked_password(ui: &mut Ui, label: &str, value: &mut String) -> bool {
     output.response.changed()
 }
 
-fn quiet_nav(ui: &mut Ui, title: &str, indicator: &str) -> egui::Response {
-    let response = ui.add(
-        Button::new(RichText::new(title).size(14.0).color(INK))
-            .min_size(vec2(ui.available_width(), 31.0))
-            .shortcut_text(indicator)
-            .stroke(Stroke::NONE)
-            .corner_radius(6),
-    );
-    if response.has_focus() {
-        ui.painter().rect_stroke(
-            response.rect,
-            6,
-            Stroke::new(1.5_f32, ACCENT),
-            egui::StrokeKind::Inside,
-        );
-    }
-    response
-}
-
 fn primary(ui: &mut Ui, label: &str, enabled: bool) -> egui::Response {
     ui.scope(|ui| {
         let widgets = &mut ui.visuals_mut().widgets;
-        widgets.inactive.weak_bg_fill = if enabled {
-            ACCENT
-        } else {
-            Color32::from_rgb(229, 235, 244)
-        };
-        widgets.hovered.weak_bg_fill = Color32::from_rgb(22, 74, 187);
-        widgets.active.weak_bg_fill = Color32::from_rgb(19, 60, 151);
+        widgets.inactive.weak_bg_fill = if enabled { ACCENT } else { DISABLED };
+        widgets.hovered.weak_bg_fill = FOREST_HOVER;
+        widgets.active.weak_bg_fill = FOREST_ACTIVE;
         let color = if enabled { Color32::WHITE } else { INK };
         let label = RichText::new(label).strong().color(color);
-        ui.add_enabled_ui(enabled, |ui| {
-            ui.add_sized(
-                vec2(138.0, 38.0),
-                Button::new(label).stroke(Stroke::NONE).corner_radius(6),
-            )
-        })
-        .inner
+        let response = ui
+            .add_enabled_ui(enabled, |ui| {
+                ui.add_sized(
+                    vec2(138.0, 38.0),
+                    Button::new(label).stroke(Stroke::NONE).corner_radius(6),
+                )
+            })
+            .inner;
+        if response.has_focus() {
+            ui.painter().rect_stroke(
+                response.rect.expand(2.0),
+                8,
+                Stroke::new(1.5_f32, ACCENT),
+                egui::StrokeKind::Outside,
+            );
+        }
+        response
     })
     .inner
 }
@@ -2321,40 +2373,6 @@ impl eframe::App for Clerk {
     fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
         self.show(ctx);
     }
-}
-
-fn configure(ctx: &egui::Context) {
-    the_clerk::ui_font::configure_inter(ctx);
-    ctx.set_theme(egui::Theme::Light);
-    let mut visuals = egui::Visuals::light();
-    visuals.override_text_color = Some(INK);
-    visuals.extreme_bg_color = SHEET;
-    visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, Color32::from_rgb(157, 171, 192));
-    visuals.widgets.inactive.weak_bg_fill = SHEET;
-    visuals.widgets.inactive.corner_radius = 5.into();
-    visuals.widgets.hovered.weak_bg_fill = Color32::from_rgb(239, 244, 252);
-    visuals.widgets.hovered.bg_stroke = Stroke::new(1.5_f32, ACCENT);
-    visuals.widgets.hovered.corner_radius = 5.into();
-    visuals.widgets.active.bg_stroke = Stroke::new(1.5_f32, ACCENT);
-    visuals.widgets.active.corner_radius = 5.into();
-    visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, LINE);
-    visuals.selection.bg_fill = SELECTED;
-    visuals.selection.stroke = Stroke::new(1.0_f32, ACCENT);
-    visuals.interact_cursor = Some(egui::CursorIcon::PointingHand);
-    ctx.set_visuals(visuals);
-    ctx.style_mut(|style| {
-        style
-            .text_styles
-            .insert(egui::TextStyle::Small, egui::FontId::proportional(13.0));
-        style.spacing.button_padding = vec2(10.0, 6.0);
-        style.spacing.item_spacing = vec2(8.0, 6.0);
-        style
-            .text_styles
-            .insert(egui::TextStyle::Body, egui::FontId::proportional(14.0));
-        style
-            .text_styles
-            .insert(egui::TextStyle::Button, egui::FontId::proportional(14.0));
-    });
 }
 
 fn main() -> eframe::Result {
@@ -2413,11 +2431,15 @@ mod tests {
         };
         let opener = label_positions("Open PDF");
         assert_eq!(opener.len(), 1, "Home must expose one primary opener");
-        let quick = label_positions("Quick tools");
         let recent = label_positions("Recent files");
-        assert_eq!(quick.len(), 1);
         assert_eq!(recent.len(), 1);
-        assert!(opener[0].y < quick[0].y && quick[0].y < recent[0].y);
+        assert!(opener[0].y < recent[0].y);
+        for action in ["Edit PDF", "Create PDF", "Combine PDFs", "Compress PDF"] {
+            assert!(
+                label_positions(action).iter().any(|p| p.y < recent[0].y),
+                "{action} missing above history"
+            );
+        }
         assert!(opener[0].x < 720.0 && opener[0].y < 520.0);
         let cancelled = ctx.run(click(&layout, "Open PDF"), |ctx| app.show(ctx));
         assert!(app.surface == Surface::Home);
@@ -2912,6 +2934,40 @@ mod tests {
     }
 
     #[test]
+    fn ribbon_shortcut_applies_the_same_missing_field_guard_as_the_button() {
+        let ctx = egui::Context::default();
+        configure(&ctx);
+        let mut app = Clerk::default();
+        app.choose_tool(Tool::Replace);
+        app.edit_workspace.leave_inline();
+        app.job.inputs.push("source.pdf".into());
+        app.job.output = "edited.pdf".into();
+        assert_eq!(
+            app.action_spec(),
+            Some(("Save edited copy", Some("Enter the text to find.")))
+        );
+        let layout = ctx.run(RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                app.editor_primary_action(ui, true);
+                app.editor_action_status(ui);
+            });
+        });
+        assert!(app.worker.is_none());
+        assert_eq!(
+            app.status
+                .as_ref()
+                .and_then(|status| status.as_ref().err())
+                .map(ToString::to_string)
+                .as_deref(),
+            Some("Enter the text to find.")
+        );
+        assert!(layout.shapes.iter().any(|shape| matches!(
+            &shape.shape, egui::Shape::Text(text)
+                if text.galley.text() == "Could not continue: Enter the text to find."
+        )));
+    }
+
+    #[test]
     fn desktop_finds_and_replaces_real_pdf_text() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let html = dir.path().join("text.html");
@@ -2945,6 +3001,13 @@ mod tests {
         app.job.find_text = "DRAFT".into();
         app.job.replace_with = "FINAL".into();
         let layout = ctx.run(RawInput::default(), |ctx| app.show(ctx));
+        let save_actions = layout.shapes.iter().filter(|shape| matches!(
+            &shape.shape, egui::Shape::Text(text) if text.galley.text() == "Save edited copy"
+        )).count();
+        assert_eq!(
+            save_actions, 1,
+            "editor must expose one primary save button"
+        );
         let _ = ctx.run(click(&layout, "Save edited copy"), |ctx| app.show(ctx));
         let receiver = app.worker.take().context("button did not start a job")?;
         let result = receiver.recv_timeout(Duration::from_secs(15))??;
@@ -3019,16 +3082,19 @@ mod tests {
     #[test]
     fn window_icon_renders_the_bundled_logo() {
         let icon = clerk_icon();
-        assert_eq!((icon.width, icon.height), (128, 128));
-        assert_eq!(icon.rgba.len(), 128 * 128 * 4);
-        let opaque = icon
-            .rgba
-            .as_chunks::<4>()
-            .0
+        assert_eq!((icon.width, icon.height), (256, 256));
+        assert_eq!(icon.rgba.len(), 256 * 256 * 4);
+        let (pixels, remaining) = icon.rgba.as_chunks::<4>();
+        assert!(remaining.is_empty());
+        for corner in [0, 255, 255 * 256, 256 * 256 - 1] {
+            assert_eq!(pixels[corner][3], 0);
+        }
+        assert!(pixels
             .iter()
-            .filter(|pixel| pixel[3] == 255);
-        assert!(opaque.clone().any(|pixel| pixel[2] > pixel[0]));
-        assert!(opaque.clone().any(|pixel| pixel[0] > 200));
+            .any(|p| p[3] >= 225 && p[1] > p[0] && p[1] > p[2]));
+        assert!(pixels
+            .iter()
+            .any(|p| p[3] >= 225 && p[0] > 210 && p[1] > 200));
     }
 
     #[test]

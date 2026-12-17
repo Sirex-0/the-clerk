@@ -81,6 +81,13 @@ impl State {
         self.transition_notice = None;
     }
 
+    pub(super) fn editor_text(&self) -> Option<&str> {
+        self.draft
+            .as_ref()
+            .map(inline_canvas::Draft::text)
+            .or_else(|| self.staged.as_ref().map(|edit| edit.replacement.as_str()))
+    }
+
     pub(super) fn staged_page(&self) -> Option<u32> {
         self.staged.as_ref().map(|change| change.target.page)
     }

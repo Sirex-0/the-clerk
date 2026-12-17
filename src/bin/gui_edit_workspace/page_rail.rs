@@ -13,9 +13,9 @@ use eframe::egui::{
 
 use super::{render_at, ACCENT, INK, LINE, MUTED, PAPER, SELECTED};
 
-pub(super) const WIDTH: f32 = 112.0;
-const ROW: f32 = 94.0;
-const EDGE: u32 = 96;
+pub(super) const WIDTH: f32 = 128.0;
+const ROW: f32 = 131.0;
+const EDGE: u32 = 144;
 const MAX_CACHED: usize = 20;
 const MAX_BATCH: usize = 3;
 const MAX_PAGES: u32 = 8_192;
@@ -121,7 +121,17 @@ impl Rail {
         self.poll(ui.ctx(), document.ticket);
         ui.set_width(WIDTH);
         ui.set_max_width(WIDTH);
-        ui.label(RichText::new("Pages").strong().color(INK));
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Pages").strong().color(INK));
+            if document.count > 0 {
+                ui.label(
+                    RichText::new(format!("({})", document.count))
+                        .small()
+                        .color(MUTED),
+                );
+            }
+        });
+        ui.separator();
         if document.count == 0 {
             ui.label(
                 RichText::new("Thumbnails appear when the PDF opens.")
@@ -175,7 +185,7 @@ impl Rail {
                         if selected {
                             SELECTED
                         } else if response.hovered() {
-                            Color32::from_rgb(244, 247, 253)
+                            super::super::gui_theme::HOVER
                         } else {
                             PAPER
                         },
@@ -190,8 +200,8 @@ impl Rail {
                         StrokeKind::Inside,
                     );
                     let space = Rect::from_center_size(
-                        rect.center_top() + vec2(0.0, 36.0),
-                        vec2(65.0, 64.0),
+                        rect.center_top() + vec2(0.0, 54.0),
+                        vec2(86.0, 96.0),
                     );
                     if let Some(image) = self.images.get(&page) {
                         let size = image.size_vec2();
@@ -206,25 +216,36 @@ impl Rail {
                         painter.rect_stroke(
                             frame,
                             1.0,
-                            Stroke::new(1.0_f32, LINE),
+                            Stroke::new(
+                                if selected { 1.5_f32 } else { 1.0_f32 },
+                                if selected { ACCENT } else { LINE },
+                            ),
                             StrokeKind::Outside,
                         );
                     } else {
-                        let blank = Rect::from_center_size(space.center(), vec2(40.0, 55.0));
+                        let blank = Rect::from_center_size(space.center(), vec2(63.0, 87.0));
                         painter.rect(
                             blank,
                             3,
-                            PAPER,
-                            Stroke::new(1.0_f32, LINE),
+                            Color32::WHITE,
+                            Stroke::new(1.0_f32, if selected { ACCENT } else { LINE }),
                             StrokeKind::Inside,
                         );
                     }
+                    let number_center = rect.center_bottom() - vec2(0.0, 14.0);
+                    if selected {
+                        painter.rect_filled(
+                            Rect::from_center_size(number_center, vec2(27.0, 20.0)),
+                            5,
+                            ACCENT,
+                        );
+                    }
                     painter.text(
-                        rect.center_bottom() - vec2(0.0, 11.0),
+                        number_center,
                         Align2::CENTER_CENTER,
-                        label,
+                        page.to_string(),
                         FontId::proportional(12.0),
-                        if selected { ACCENT } else { MUTED },
+                        if selected { Color32::WHITE } else { MUTED },
                     );
                 }
             },

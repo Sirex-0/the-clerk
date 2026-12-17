@@ -125,6 +125,10 @@ function Write-Notices($Metadata, [string]$Stage, [string]$Destination, [string]
     [IO.Directory]::CreateDirectory($interDest) | Out-Null
     [IO.File]::Copy((Join-Path $PSScriptRoot '../assets/fonts/Inter-OFL.txt'), (Join-Path $interDest 'OFL.txt'), $false)
     $index.Add('Inter 4.1 | OFL-1.1 | https://github.com/rsms/inter/releases/tag/v4.1')
+    $editorialDest = Join-Path (Join-Path $Stage 'Licenses') 'Playfair-Display-1.203'
+    [IO.Directory]::CreateDirectory($editorialDest) | Out-Null
+    [IO.File]::Copy((Join-Path $PSScriptRoot '../assets/fonts/PlayfairDisplay-OFL.txt'), (Join-Path $editorialDest 'OFL.txt'), $false)
+    $index.Add('Playfair Display 1.203 | OFL-1.1 | https://github.com/clauseggers/Playfair-Display')
     [IO.File]::WriteAllLines((Join-Path $Stage 'Third-party components.txt'), $index.ToArray())
     [IO.Compression.ZipFile]::CreateFromDirectory($Stage, $Destination, [IO.Compression.CompressionLevel]::Optimal, $false)
 }

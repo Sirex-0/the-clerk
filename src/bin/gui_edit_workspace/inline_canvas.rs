@@ -9,9 +9,9 @@ use eframe::egui::{
 
 use super::{ACCENT, INK, SELECTED};
 
-const OUTLINE: Color32 = Color32::from_rgb(130, 163, 222);
-const HOVER: Color32 = Color32::from_rgba_premultiplied(12, 23, 40, 40);
-const DRAFT_TEXT: Color32 = Color32::from_rgb(24, 66, 146);
+const OUTLINE: Color32 = Color32::from_rgb(123, 144, 113);
+const HOVER: Color32 = Color32::from_rgba_premultiplied(19, 31, 18, 36);
+const DRAFT_TEXT: Color32 = super::super::gui_theme::FOREST;
 const FIELD_HEIGHT: f32 = 30.0;
 const HIT_PAD: f32 = 1.5;
 
@@ -29,6 +29,12 @@ pub(super) struct Draft {
     before: String,
     replacement: String,
     focus_on_open: bool,
+}
+
+impl Draft {
+    pub(super) fn text(&self) -> &str {
+        &self.replacement
+    }
 }
 
 pub(super) enum CanvasEvent {
