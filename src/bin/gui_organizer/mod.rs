@@ -247,7 +247,7 @@ impl Organizer {
         );
         let screens = self.order.len().max(1).div_ceil(PER_SCREEN);
         self.screen = self.screen.min(screens - 1);
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             if ui
                 .add_enabled(self.screen > 0, egui::Button::new("Previous"))
                 .clicked()
