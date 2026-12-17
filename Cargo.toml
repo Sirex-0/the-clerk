@@ -7,10 +7,12 @@ default-run = "the-clerk"
 [features]
 default = []
 desktop = ["dep:eframe", "dep:rfd"]
+windows-setup = ["desktop", "dep:sha2", "dep:windows"]
 
 [dependencies]
 anyhow = "1"
 getrandom = "0.4"
+sha2 = { version = "0.10", optional = true }
 flate2 = "1"
 ttf-parser = "0.25"
 lopdf_sec = { package = "lopdf", version = "0.48", default-features = false }
@@ -27,3 +29,11 @@ rfd = { version = "0.15", optional = true }
 name = "the-clerk-gui"
 path = "src/bin/the-clerk-gui.rs"
 required-features = ["desktop"]
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.58", optional = true, features = ["Win32_Foundation", "Win32_System_Com", "Win32_UI_Shell", "Win32_Storage_FileSystem"] }
+
+[[bin]]
+name = "the-clerk-setup"
+path = "src/bin/the-clerk-setup.rs"
+required-features = ["windows-setup"]

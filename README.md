@@ -4,7 +4,15 @@
 
 The Clerk is a local Rust PDF workbench. It has a desktop interface and a command-line entry point. Files are processed on the device; the app does not upload documents.
 
-## Run
+## Windows setup
+
+Extract `The-Clerk-Windows-x64.zip` completely, then open **The Clerk Setup.exe**. Keep the `payload` folder beside the launcher. Setup installs for the current user without admin rights and can create a Start menu shortcut. It verifies both packaged executables and retains previous app versions rather than replacing running binaries.
+
+The app and setup are unsigned. Use only a package you trust and compare the ZIP with its SHA-256 file when needed. Poppler, LibreOffice, OCRmyPDF and Tesseract are optional system tools and are not bundled. To build the same package on Windows x64 with Rust and MSVC Build Tools, run `./packaging/build-windows.ps1` in PowerShell.
+
+[Preview the setup screen](packaging/setup-preview.png) (rendered in the test workspace).
+
+## Run from source
 
 Install stable Rust. Put the Poppler tools `pdfinfo`, `pdftoppm`, and `pdftotext` on PATH for rendering and text extraction. For DOCX/PPTX-to-PDF, install LibreOffice and put its program directory (containing `soffice`) on PATH. XLSX-to-PDF uses an in-app, simplified spreadsheet layout. For OCR, install OCRmyPDF, Tesseract, the language packs you need, and the dependencies required by your OCRmyPDF installation. Keep the commands on PATH. The desktop interface uses a light theme.
 
@@ -56,7 +64,7 @@ Image compression produces no output when the limit cannot be met with the chose
 
 The light desktop workspace uses warm paper, dark ink text, and ink-blue accents. The app mark uses the original supplied artwork: a folded paper sheet and C on an ink-blue tile. Its grouped tool rail, file queue, and single primary action keep the current task in view. The design pass used [Impeccable’s product UI guidance](https://github.com/pbakaus/impeccable); Impeccable is not a runtime dependency.
 
-Drop files anywhere inside the app window. Use Organize pages to preview thumbnails and reorder them by dragging, or use the move controls. In a batch, Cancel stops new work and discards the active result if it has not been published; completed files stay in place.
+Drop files anywhere inside the app window. **Recent files** in the sidebar can reopen up to 12 locally stored input paths without running a tool, and you can clear the list. Use **Organize pages** to preview thumbnails and reorder them by dragging or using the move controls. Undo and Redo apply to the pending page order before export. The Clerk always saves document and image results as new files; it does not overwrite inputs or existing outputs. In a batch, Cancel stops new work and discards the active result if it has not been published; completed files stay in place.
 
 ## CLI examples
 

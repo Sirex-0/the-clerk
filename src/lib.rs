@@ -19,6 +19,9 @@ pub mod security;
 pub mod text_edit;
 pub mod thumbnails;
 
+#[cfg(feature = "windows-setup")]
+pub mod windows_setup;
+
 const HELP: &str = "The Clerk — local PDF tools
   optimize IN.pdf OUT.pdf
   pdf-to-jpg IN.pdf OUT_DIR [DPI]

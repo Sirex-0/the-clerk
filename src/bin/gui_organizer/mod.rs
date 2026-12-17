@@ -1,5 +1,5 @@
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{HashMap, HashSet, VecDeque},
     path::{Path, PathBuf},
     sync::mpsc::{self, Receiver, TryRecvError},
     time::SystemTime,
@@ -15,6 +15,19 @@ const PER_SCREEN: usize = 9;
 const PREVIEW_EDGE: u32 = 136;
 const MAX_CACHED: usize = 36;
 const MAX_ORGANIZER_PAGES: u32 = 8_192;
+const MAX_HISTORY: usize = 32;
+
+struct OrderSnapshot {
+    order: Vec<u32>,
+    selected: Option<u32>,
+    screen: usize,
+}
+
+#[derive(Clone, Copy)]
+enum HistoryAction {
+    Undo,
+    Redo,
+}
 
 enum Ready {
     Count(u32),
@@ -56,6 +69,8 @@ pub struct Organizer {
     stamp: Option<SourceStamp>,
     count: Option<u32>,
     order: Vec<u32>,
+    undo: VecDeque<OrderSnapshot>,
+    redo: VecDeque<OrderSnapshot>,
     previews: HashMap<u32, egui::TextureHandle>,
     loading: Option<Receiver<PreviewResult>>,
     error: Option<String>,
@@ -172,6 +187,82 @@ impl Organizer {
             .join(",");
     }
 
+    fn remember_order(&mut self) {
+        self.redo.clear();
+        if self.undo.len() == MAX_HISTORY {
+            self.undo.pop_front();
+        }
+        self.undo.push_back(OrderSnapshot {
+            order: self.order.clone(),
+            selected: self.selected,
+            screen: self.screen,
+        });
+    }
+
+    fn apply_history(&mut self, action: HistoryAction) -> bool {
+        let (from, to) = match action {
+            HistoryAction::Undo => (&mut self.undo, &mut self.redo),
+            HistoryAction::Redo => (&mut self.redo, &mut self.undo),
+        };
+        let Some(snapshot) = from.pop_back() else {
+            return false;
+        };
+        to.push_back(OrderSnapshot {
+            order: std::mem::replace(&mut self.order, snapshot.order),
+            selected: std::mem::replace(&mut self.selected, snapshot.selected),
+            screen: std::mem::replace(&mut self.screen, snapshot.screen),
+        });
+        self.dragged = None;
+        self.move_position = self
+            .selected
+            .and_then(|page| self.order.iter().position(|&n| n == page))
+            .map_or(0, |index| index + 1);
+        true
+    }
+
+    fn history_shortcut(&self, ctx: &egui::Context) -> Option<HistoryAction> {
+        ctx.input_mut(|input| {
+            let (index, action) = input.events.iter().enumerate().find_map(|(index, event)| {
+                let egui::Event::Key {
+                    key,
+                    modifiers,
+                    pressed: true,
+                    repeat: false,
+                    ..
+                } = event
+                else {
+                    return None;
+                };
+                if modifiers.alt || !(modifiers.command || modifiers.ctrl) {
+                    return None;
+                }
+                let action = match (key, modifiers.shift) {
+                    (egui::Key::Z, false) if !self.undo.is_empty() => HistoryAction::Undo,
+                    (egui::Key::Z, true) | (egui::Key::Y, false) if !self.redo.is_empty() => {
+                        HistoryAction::Redo
+                    }
+                    _ => return None,
+                };
+                Some((index, action))
+            })?;
+            input.events.remove(index);
+            Some(action)
+        })
+    }
+
+    fn replace_order(&mut self, order: Vec<u32>) -> bool {
+        if order == self.order {
+            return false;
+        }
+        self.remember_order();
+        self.order = order;
+        self.screen = 0;
+        self.selected = None;
+        self.dragged = None;
+        self.move_position = 0;
+        true
+    }
+
     fn move_to(&mut self, page: u32, target: usize) -> bool {
         let Some(current) = self.order.iter().position(|&item| item == page) else {
             return false;
@@ -179,6 +270,7 @@ impl Organizer {
         if current == target || target >= self.order.len() {
             return false;
         }
+        self.remember_order();
         self.order.remove(current);
         self.order.insert(target, page);
         self.selected = Some(page);
@@ -187,9 +279,28 @@ impl Organizer {
         true
     }
 
+    fn remove_page(&mut self, page: u32) -> bool {
+        if self.order.len() <= 1 {
+            return false;
+        }
+        let Some(index) = self.order.iter().position(|&n| n == page) else {
+            return false;
+        };
+        self.remember_order();
+        self.order.remove(index);
+        self.selected = None;
+        self.dragged = None;
+        self.move_position = 0;
+        self.screen = self.screen.min((self.order.len() - 1) / PER_SCREEN);
+        true
+    }
+
     pub fn show(&mut self, ui: &mut Ui, path: &Path, pages: &mut String) -> bool {
         let before = pages.clone();
         if self.path != path {
+            if !self.path.as_os_str().is_empty() {
+                pages.clear();
+            }
             self.open(path, ui.ctx());
         }
         self.poll(ui.ctx(), pages);
@@ -201,9 +312,7 @@ impl Organizer {
                 if self.manual {
                     if let Some(count) = self.count {
                         if let Some(order) = parse_order(pages, count) {
-                            self.order = order;
-                            self.screen = 0;
-                            self.selected = None;
+                            self.replace_order(order);
                             self.write_order(pages);
                             self.manual = false;
                             self.error = None;
@@ -228,7 +337,7 @@ impl Organizer {
         if self.manual {
             return before != *pages;
         }
-        if self.count.is_none() {
+        let Some(count) = self.count else {
             if self.loading.is_some() {
                 ui.horizontal(|ui| {
                     ui.spinner();
@@ -238,7 +347,7 @@ impl Organizer {
                 ui.label("Use the page-number field if thumbnails cannot be loaded.");
             }
             return before != *pages;
-        }
+        };
 
         ui.label(
             RichText::new("Drag a page onto another position, or select it to move or remove it.")
@@ -247,6 +356,12 @@ impl Organizer {
         );
         let screens = self.order.len().max(1).div_ceil(PER_SCREEN);
         self.screen = self.screen.min(screens - 1);
+        let keyboard_available = ui.is_enabled() && !text_input_focused(ui.ctx());
+        let shortcut = if keyboard_available {
+            self.history_shortcut(ui.ctx())
+        } else {
+            None
+        };
         ui.horizontal_wrapped(|ui| {
             if ui
                 .add_enabled(self.screen > 0, egui::Button::new("Previous"))
@@ -261,11 +376,26 @@ impl Organizer {
             {
                 self.screen += 1;
             }
+            let undo = ui
+                .add_enabled(!self.undo.is_empty(), egui::Button::new("Undo"))
+                .on_hover_text("Undo the last page change (Ctrl / ⌘ + Z)")
+                .clicked();
+            let redo = ui
+                .add_enabled(!self.redo.is_empty(), egui::Button::new("Redo"))
+                .on_hover_text("Redo a page change (Ctrl / ⌘ + Shift + Z)")
+                .clicked();
+            let action = if undo {
+                Some(HistoryAction::Undo)
+            } else if redo {
+                Some(HistoryAction::Redo)
+            } else {
+                shortcut
+            };
+            if action.is_some_and(|action| self.apply_history(action)) {
+                self.write_order(pages);
+            }
             if ui.button("Reset order").clicked() {
-                self.order = (1..=self.count.unwrap_or(0)).collect();
-                self.screen = 0;
-                self.selected = None;
-                self.dragged = None;
+                self.replace_order((1..=count).collect());
                 self.write_order(pages);
             }
             if self.error.is_none()
@@ -295,6 +425,9 @@ impl Organizer {
             if !missing.is_empty() {
                 self.load(ui.ctx(), Some(missing));
             }
+        }
+        if !ui.is_enabled() {
+            self.dragged = None;
         }
         if ui
             .ctx()
@@ -397,8 +530,10 @@ impl Organizer {
                 ui.horizontal_wrapped(|ui| {
                     ui.label(format!("Page {page}: position {}", pos + 1));
                     let key = |key| {
-                        ui.ctx()
-                            .input_mut(|i| i.consume_key(egui::Modifiers::ALT, key))
+                        keyboard_available
+                            && ui
+                                .ctx()
+                                .input_mut(|i| i.consume_key(egui::Modifiers::ALT, key))
                     };
                     let earlier_key = key(egui::Key::ArrowLeft);
                     let later_key = key(egui::Key::ArrowRight);
@@ -420,9 +555,8 @@ impl Organizer {
                     if ui
                         .add_enabled(self.order.len() > 1, egui::Button::new("Remove from copy"))
                         .clicked()
+                        && self.remove_page(page)
                     {
-                        self.order.retain(|&number| number != page);
-                        self.selected = None;
                         self.write_order(pages);
                     }
                 });
@@ -448,6 +582,13 @@ impl Organizer {
         }
         changed
     }
+}
+
+fn text_input_focused(ctx: &egui::Context) -> bool {
+    // A thumbnail or button can have focus too. Only text editing, including
+    // the numerical position field's text mode, owns the history shortcuts.
+    ctx.memory(|mem| mem.focused())
+        .is_some_and(|id| egui::TextEdit::load_state(ctx, id).is_some())
 }
 
 fn parse_order(pages: &str, count: u32) -> Option<Vec<u32>> {
@@ -495,6 +636,78 @@ mod tests {
     }
 
     #[test]
+    fn history_restores_move_removal_and_reset_and_branches_after_undo() {
+        let natural = vec![1, 2, 3, 4];
+        let mut state = Organizer {
+            order: natural.clone(),
+            selected: Some(1),
+            ..Default::default()
+        };
+        assert!(!state.move_to(1, 0));
+        assert!(!state.remove_page(9));
+        assert!(!state.replace_order(natural.clone()));
+        assert!(state.undo.is_empty());
+        assert!(state.move_to(1, 2));
+        assert!(state.remove_page(3));
+        assert!(state.replace_order(natural.clone()));
+        assert!(state.apply_history(HistoryAction::Undo));
+        assert_eq!(state.order, [2, 1, 4]);
+        assert!(state.apply_history(HistoryAction::Undo));
+        assert_eq!(state.order, [2, 3, 1, 4]);
+        assert_eq!(state.selected, Some(1));
+        assert_eq!(state.move_position, 3);
+        assert!(state.apply_history(HistoryAction::Undo));
+        assert_eq!(state.order, natural);
+        assert!(state.apply_history(HistoryAction::Redo));
+        assert_eq!(state.order, [2, 3, 1, 4]);
+        assert!(state.remove_page(4));
+        assert!(!state.apply_history(HistoryAction::Redo));
+        let mut pages = String::new();
+        state.write_order(&mut pages);
+        assert_eq!(pages, "2,3,1");
+    }
+
+    #[test]
+    fn history_is_bounded_and_reopening_clears_both_directions() {
+        let mut state = Organizer {
+            path: PathBuf::from("previous.pdf"),
+            count: Some(2),
+            order: vec![1, 2],
+            ..Default::default()
+        };
+        for index in 0..MAX_HISTORY * 2 {
+            assert!(state.move_to(1, 1 - index % 2));
+        }
+        assert_eq!(state.undo.len(), MAX_HISTORY);
+        for _ in 0..MAX_HISTORY {
+            assert!(state.apply_history(HistoryAction::Undo));
+        }
+        assert!(!state.apply_history(HistoryAction::Undo));
+        assert_eq!(state.redo.len(), MAX_HISTORY);
+        let ctx = egui::Context::default();
+        let folder = tempfile::tempdir().unwrap();
+        let replacement = folder.path().join("other.pdf");
+        state.open(&replacement, &ctx);
+        assert_eq!(state.path, replacement);
+        assert!(!state.apply_history(HistoryAction::Undo));
+        assert!(!state.apply_history(HistoryAction::Redo));
+        assert!(state.order.is_empty());
+    }
+
+    fn key_events(key: egui::Key, modifiers: egui::Modifiers) -> Vec<egui::Event> {
+        [true, false]
+            .into_iter()
+            .map(|pressed| egui::Event::Key {
+                key,
+                physical_key: None,
+                modifiers,
+                pressed,
+                repeat: false,
+            })
+            .collect()
+    }
+
+    #[test]
     fn pointer_drag_and_keyboard_reorder_visible_pages() {
         let ctx = egui::Context::default();
         let mut state = Organizer {
@@ -506,7 +719,7 @@ mod tests {
         };
         let mut order = String::from("1,2,3,4");
         let mut frame = |events| {
-            ctx.run(
+            let frame = ctx.run(
                 egui::RawInput {
                     screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(650.0, 500.0))),
                     events,
@@ -517,23 +730,24 @@ mod tests {
                         state.show(ui, Path::new("test.pdf"), &mut order);
                     });
                 },
-            )
+            );
+            (frame, order.clone())
         };
-        let first = frame(vec![]);
-        let point = |page: &str| {
-            first
+        let (first, _) = frame(vec![]);
+        let point = |output: &egui::FullOutput, label: &str| {
+            output
                 .shapes
                 .iter()
                 .find_map(|s| match &s.shape {
-                    egui::Shape::Text(text) if text.galley.text() == page => {
+                    egui::Shape::Text(text) if text.galley.text() == label => {
                         Some(text.visual_bounding_rect().center())
                     }
                     _ => None,
                 })
                 .unwrap()
         };
-        let from = point("Page 1");
-        let to = point("Page 3");
+        let from = point(&first, "Page 1");
+        let to = point(&first, "Page 3");
         let pointer = |pos, pressed| egui::Event::PointerButton {
             pos,
             button: egui::PointerButton::Primary,
@@ -542,15 +756,79 @@ mod tests {
         };
         let _ = frame(vec![egui::Event::PointerMoved(from), pointer(from, true)]);
         let _ = frame(vec![egui::Event::PointerMoved(to)]);
-        let _ = frame(vec![pointer(to, false)]);
-        let _ = frame(vec![egui::Event::Key {
-            key: egui::Key::ArrowLeft,
-            physical_key: None,
-            modifiers: egui::Modifiers::ALT,
-            pressed: true,
-            repeat: false,
-        }]);
+        assert_eq!(frame(vec![pointer(to, false)]).1, "2,3,1,4");
+        assert_eq!(
+            frame(key_events(egui::Key::Z, egui::Modifiers::CTRL)).1,
+            "1,2,3,4"
+        );
+        assert_eq!(
+            frame(key_events(
+                egui::Key::Z,
+                egui::Modifiers::CTRL | egui::Modifiers::SHIFT
+            ))
+            .1,
+            "2,3,1,4"
+        );
+        assert_eq!(
+            frame(key_events(egui::Key::ArrowLeft, egui::Modifiers::ALT)).1,
+            "2,1,3,4"
+        );
+        for (label, expected) in [("Undo", "2,3,1,4"), ("Redo", "2,1,3,4")] {
+            let (output, _) = frame(vec![]);
+            let pos = point(&output, label);
+            let _ = frame(vec![egui::Event::PointerMoved(pos), pointer(pos, true)]);
+            assert_eq!(frame(vec![pointer(pos, false)]).1, expected);
+        }
         assert_eq!(state.order, [2, 1, 3, 4]);
         assert_eq!(order, "2,1,3,4");
+    }
+
+    #[test]
+    fn focused_text_edit_gets_first_use_of_undo() {
+        let ctx = egui::Context::default();
+        let mut state = Organizer {
+            path: PathBuf::from("test.pdf"),
+            count: Some(3),
+            order: vec![1, 2, 3],
+            error: Some("Previews are synthetic".into()),
+            ..Default::default()
+        };
+        assert!(state.move_to(1, 2));
+        let mut order = "2,3,1".to_string();
+        let mut text = "Another field".to_string();
+        let id = egui::Id::new("other-field");
+        let mut frame = |events, focus: bool| {
+            let _ = ctx.run(
+                egui::RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        state.show(ui, Path::new("test.pdf"), &mut order);
+                        let input = ui.add(egui::TextEdit::singleline(&mut text).id(id));
+                        if focus {
+                            input.request_focus();
+                        }
+                    });
+                },
+            );
+            order.clone()
+        };
+        let _ = frame(vec![], true);
+        assert!(text_input_focused(&ctx));
+        assert_eq!(
+            frame(key_events(egui::Key::Z, egui::Modifiers::CTRL), false),
+            "2,3,1"
+        );
+        ctx.memory_mut(|mem| mem.surrender_focus(id));
+        assert_eq!(
+            frame(key_events(egui::Key::Z, egui::Modifiers::CTRL), false),
+            "1,2,3"
+        );
+        assert_eq!(
+            frame(key_events(egui::Key::Y, egui::Modifiers::CTRL), false),
+            "2,3,1"
+        );
     }
 }

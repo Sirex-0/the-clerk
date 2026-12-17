@@ -19,6 +19,7 @@ use rfd::FileDialog;
 
 mod gui_batch;
 mod gui_organizer;
+mod gui_recent;
 
 const INK: Color32 = Color32::from_rgb(32, 39, 53);
 const MUTED: Color32 = Color32::from_rgb(83, 96, 115);
@@ -694,6 +695,7 @@ struct Clerk {
     logo: Option<egui::TextureHandle>,
     organizer: gui_organizer::Organizer,
     batch: gui_batch::BatchPanel,
+    recents: gui_recent::RecentFiles,
     batch_close: bool,
     drop_notice: Option<String>,
 }
@@ -708,11 +710,39 @@ impl Clerk {
     }
 
     fn add_files(&mut self, files: Vec<PathBuf>) {
+        let previous_count = if self.job.tool.multiple() {
+            self.job.inputs.len()
+        } else {
+            0
+        };
         let result = self.job.add(files);
-        if result.is_ok() && self.job.tool == Tool::Select {
-            self.organizer.reset();
+        if result.is_ok() {
+            self.recents.record(
+                self.job.inputs[previous_count..]
+                    .iter()
+                    .map(PathBuf::from)
+                    .collect(),
+            );
+            if self.job.tool == Tool::Select {
+                self.organizer.reset();
+            }
         }
         self.status = result.err().map(Err);
+    }
+
+    fn reopen_recent(&mut self, path: PathBuf) {
+        // A full comparison already holds two inputs. A recent file can be
+        // opened in its own task rather than quietly replacing either side.
+        if (self.job.tool == Tool::Compare && self.job.inputs.len() == 2)
+            || self.job.tool == Tool::Batch
+        {
+            self.choose_tool(Tool::Optimize);
+        }
+        self.drop_files(vec![path]);
+        if self.status.is_none() {
+            self.drop_notice =
+                Some("Loaded a recent file. Nothing runs until you start it.".into());
+        }
     }
 
     fn drop_files(&mut self, files: Vec<PathBuf>) {
@@ -941,6 +971,7 @@ impl Clerk {
         ui.visuals_mut().widgets.inactive.weak_bg_fill = SHEET;
         ui.visuals_mut().widgets.hovered.weak_bg_fill = CANVAS;
         ui.visuals_mut().widgets.active.weak_bg_fill = SELECTED;
+        self.recents.nav_button(ui);
         for (index, &(heading, tools)) in GROUPS.iter().enumerate() {
             ui.add_space(6.0);
             let current = tools.contains(&self.job.tool);
@@ -1819,6 +1850,11 @@ impl Clerk {
         self.poll(ctx);
         self.batch.poll_events();
         let idle = self.worker.is_none() && !self.batch.is_running();
+        let recent = self.recents.poll(idle);
+        let reopened = recent.is_some();
+        if let Some(path) = recent {
+            self.reopen_recent(path);
+        }
         if self.batch.is_running() && ctx.input(|i| i.viewport().close_requested()) {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.batch.request_cancel();
@@ -1843,8 +1879,9 @@ impl Clerk {
             if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::O)) {
                 self.browse();
             }
-            run_key = self.job.tool != Tool::Batch
-                && ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Enter));
+            let requested =
+                ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Enter));
+            run_key = !reopened && self.job.tool != Tool::Batch && requested;
         }
         egui::SidePanel::left("tools")
             .exact_width(211.0)
@@ -1871,7 +1908,9 @@ impl Clerk {
                         .fill(SHEET)
                         .inner_margin(egui::Margin::symmetric(28, 14)),
                 )
-                .show(ctx, |ui| self.actions(ui, run_key));
+                .show(ctx, |ui| {
+                    ui.add_enabled_ui(!reopened, |ui| self.actions(ui, run_key));
+                });
         }
         egui::CentralPanel::default()
             .frame(
@@ -1891,6 +1930,7 @@ impl Clerk {
                     }
                 });
             });
+        self.recents.show(ctx, idle);
         if self.batch_close && !self.batch.is_running() {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             self.batch_close = false;
@@ -2071,7 +2111,10 @@ fn main() -> eframe::Result {
         options,
         Box::new(|cc| {
             configure(&cc.egui_ctx);
-            Ok(Box::<Clerk>::default())
+            Ok(Box::new(Clerk {
+                recents: gui_recent::RecentFiles::start(&cc.egui_ctx),
+                ..Clerk::default()
+            }))
         }),
     )
 }
@@ -2080,6 +2123,24 @@ fn main() -> eframe::Result {
 mod tests {
     use super::*;
     use egui::{Event, Modifiers, RawInput};
+
+    #[test]
+    fn recent_file_loads_a_compatible_tool_and_does_not_run() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let source = dir.path().join("letter.pdf");
+        let dest = dir.path().join("letter-optimized.pdf");
+        std::fs::write(&source, "original")?;
+        std::fs::write(&dest, "existing output")?;
+        let mut app = Clerk::default();
+        app.choose_tool(Tool::ResizeImage);
+        app.reopen_recent(source.clone());
+        assert!(app.job.tool == Tool::Optimize);
+        assert_eq!(app.job.inputs, [source.to_string_lossy().into_owned()]);
+        assert!(app.worker.is_none());
+        assert_eq!(std::fs::read(source)?, b"original");
+        assert_eq!(std::fs::read(dest)?, b"existing output");
+        Ok(())
+    }
 
     #[test]
     fn drops_choose_compatible_tools_and_leave_jobs_unstarted() -> Result<()> {
