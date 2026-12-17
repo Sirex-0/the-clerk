@@ -7,12 +7,12 @@ The Clerk is a local Rust PDF workbench. It has a desktop interface and a comman
 ## Install on Windows (x64)
 
 1. Download and open **The Clerk Setup.exe**. It is a standalone installer: no ZIP extraction or companion folder is needed.
-2. Choose whether to add a Start menu shortcut, then select **Install**.
+2. Keep the default location or select **Change…** and choose a writable local folder. Setup shows the full destination, including the `The Clerk` folder it creates. Choose whether to add a Start menu shortcut, then select **Install**.
 3. Select **Open The Clerk** when setup finishes, or use the Start menu shortcut if you added it.
 
-Setup installs for the current Windows account under `%LOCALAPPDATA%\Programs\The Clerk`. It does not need administrator access. It verifies the packaged app files and keeps earlier versions instead of replacing running executables.
+Setup defaults to `%LOCALAPPDATA%\Programs\The Clerk` for the current Windows account. It does not request administrator access. It verifies the packaged app files and keeps earlier versions instead of replacing running executables.
 
-The installer and app are unsigned, so Windows may show a warning. Only use a build from a source you trust. If `The Clerk Setup.exe.sha256` accompanies the installer, compare its checksum with the result of `Get-FileHash -Algorithm SHA256 -LiteralPath '.\The Clerk Setup.exe'` in PowerShell.
+Unsigned beta builds can trigger Microsoft Defender SmartScreen. A checksum checks that the file matches the released build; it is not a publisher signature. If a `.sha256` file accompanies Setup, compare it with `Get-FileHash -Algorithm SHA256 -LiteralPath '<installer path>'` in PowerShell. An Authenticode-signed release identifies its verified publisher, but new downloads may still show a warning while they build reputation. [SmartScreen guidance from Microsoft](https://learn.microsoft.com/en-us/windows/apps/package-and-deploy/smartscreen-reputation).
 
 **Legacy ZIP:** If you received `The-Clerk-Windows-x64.zip` instead, extract the entire ZIP, then open **The Clerk Setup.exe** from the extracted folder. Leave the `payload` folder beside it until installation finishes.
 
@@ -41,6 +41,8 @@ cargo test
 ```
 
 To package the installer natively on Windows x64, install Rust and MSVC Build Tools, then run `./packaging/build-windows.ps1` in PowerShell. To include the verified runtime, supply `-ToolsArchive "Local tools.zip"`.
+
+For a signed release, use the Windows SDK SignTool and a trusted code-signing certificate already available to the release operator in the current user's Personal store. Pass `-RequireSignedRelease`, `-PublisherThumbprint`, and `-TimestampUrl` (your provider's HTTPS RFC 3161 timestamp endpoint). The packager signs and verifies the app and CLI before bundling them, then signs and verifies Setup. It does not enroll a publisher, import keys, or change device security settings.
 
 ## Desktop workspace
 

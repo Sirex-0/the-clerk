@@ -34,22 +34,30 @@ fn main() -> eframe::Result {
 mod launcher {
     use std::{
         path::{Path, PathBuf},
-        sync::mpsc::{self, Receiver, TryRecvError},
+        sync::{
+            mpsc::{self, Receiver, TryRecvError},
+            OnceLock,
+        },
     };
 
     use anyhow::{Context, Result};
     use eframe::egui::{
-        self, vec2, Align, Button, Color32, Frame, Label, Layout, RichText, Stroke, Ui,
+        self, vec2, Align, Button, Color32, Frame, Image, Label, Layout, Rect, RichText, Sense,
+        Stroke, StrokeKind, Ui, UiBuilder,
     };
+    use rfd::FileDialog;
 
     use the_clerk::ui_theme::{
         self, CHARCOAL as INK, DISABLED, ERROR, ERROR_FILL, FOREST, FOREST_ACTIVE, FOREST_HOVER,
-        IVORY as CANVAS, LINE, MUTED, SURFACE as SHEET,
+        HOVER, IVORY as CANVAS, LINE, MUTED, SAGE, SURFACE as SHEET, WARNING, WARNING_FILL,
     };
 
-    const SIZE: [f32; 2] = [550.0, 370.0];
+    const SIZE: [f32; 2] = [680.0, 480.0];
+    const MIN_SIZE: [f32; 2] = [540.0, 398.0];
 
     const LOGO: &[u8] = include_bytes!("../../assets/the-clerk.png");
+    const LANDSCAPE: &[u8] = include_bytes!("../../assets/home-landscape.png");
+    const BUNDLED_OCR: bool = option_env!("CLERK_SETUP_TOOLS_SHA256").is_some();
 
     struct Installed {
         folder: PathBuf,
@@ -58,9 +66,17 @@ mod launcher {
         warnings: Vec<String>,
     }
 
+    struct Location {
+        parent: PathBuf,
+        target: PathBuf,
+    }
+
     struct Setup {
         logo: egui::TextureHandle,
+        landscape: egui::TextureHandle,
         folder: Result<PathBuf>,
+        custom: Option<Location>,
+        location_error: Option<String>,
         start_menu: bool,
         completed: Option<Installed>,
         worker: Option<Receiver<Result<Installed>>>,
@@ -78,15 +94,29 @@ mod launcher {
     }
 
     #[cfg(windows)]
-    fn perform_install(start_menu: bool) -> Result<Installed> {
+    fn custom_install_folder(parent: &Path) -> Result<PathBuf> {
+        the_clerk::windows_setup::custom_install_dir(parent)
+    }
+
+    #[cfg(not(windows))]
+    fn custom_install_folder(_parent: &Path) -> Result<PathBuf> {
+        anyhow::bail!("This installer runs on Windows.")
+    }
+
+    #[cfg(windows)]
+    fn perform_install(start_menu: bool, parent: Option<&Path>) -> Result<Installed> {
         // The engine validates embedded files or falls back to the legacy
         // companion layout. Do not require a payload folder in the launcher.
         // Never launch as part of install. The completion button is a separate
         // choice, and uses only the executable returned by the backend.
-        let report = the_clerk::windows_setup::install(&the_clerk::windows_setup::SetupOptions {
+        let options = the_clerk::windows_setup::SetupOptions {
             start_menu_shortcut: start_menu,
             launch: false,
-        })?;
+        };
+        let report = match parent {
+            Some(parent) => the_clerk::windows_setup::install_at(&options, parent),
+            None => the_clerk::windows_setup::install(&options),
+        }?;
         Ok(Installed {
             folder: report.install_dir,
             executable: report.gui_path,
@@ -96,7 +126,7 @@ mod launcher {
     }
 
     #[cfg(not(windows))]
-    fn perform_install(_start_menu: bool) -> Result<Installed> {
+    fn perform_install(_start_menu: bool, _parent: Option<&Path>) -> Result<Installed> {
         anyhow::bail!("This installer runs on Windows.")
     }
 
@@ -141,6 +171,24 @@ mod launcher {
         });
     }
 
+    fn landscape(ctx: &egui::Context) -> egui::TextureHandle {
+        static ART: OnceLock<egui::ColorImage> = OnceLock::new();
+        ctx.load_texture(
+            "The Clerk's local landscape",
+            ART.get_or_init(|| {
+                let image = image::load_from_memory_with_format(LANDSCAPE, image::ImageFormat::Png)
+                    .expect("bundled Clerk landscape is a PNG")
+                    .into_rgba8();
+                egui::ColorImage::from_rgba_unmultiplied(
+                    [image.width() as usize, image.height() as usize],
+                    image.as_raw(),
+                )
+            })
+            .clone(),
+            egui::TextureOptions::LINEAR,
+        )
+    }
+
     impl Setup {
         fn new(ctx: &egui::Context, folder: Result<PathBuf>, icon: &egui::IconData) -> Self {
             let logo = ctx.load_texture(
@@ -153,7 +201,10 @@ mod launcher {
             );
             Self {
                 logo,
+                landscape: landscape(ctx),
                 folder,
+                custom: None,
+                location_error: None,
                 start_menu: false,
                 completed: None,
                 worker: None,
@@ -162,16 +213,17 @@ mod launcher {
         }
 
         fn start(&mut self, ctx: &egui::Context) -> Result<()> {
-            if self.folder.is_err() || self.worker.is_some() || self.completed.is_some() {
+            if self.destination().is_err() || self.worker.is_some() || self.completed.is_some() {
                 return Ok(());
             }
             let (sender, receiver) = mpsc::channel();
             let wake = ctx.clone();
             let start_menu = self.start_menu;
+            let parent = self.custom.as_ref().map(|location| location.parent.clone());
             std::thread::Builder::new()
                 .name("clerk-install".into())
                 .spawn(move || {
-                    let _ = sender.send(perform_install(start_menu));
+                    let _ = sender.send(perform_install(start_menu, parent.as_deref()));
                     wake.request_repaint();
                 })
                 .context("Could not start setup")?;
@@ -203,86 +255,231 @@ mod launcher {
             self.worker = None;
         }
 
-        fn banner(&self, ui: &mut Ui) {
-            ui.horizontal(|ui| {
-                ui.image((self.logo.id(), vec2(54.0, 54.0)));
-                ui.vertical(|ui| {
-                    let title = if self.completed.is_some() {
-                        "The Clerk is ready"
-                    } else {
-                        "Set up The Clerk"
-                    };
-                    ui.label(RichText::new(title).size(28.0).color(INK).strong());
-                    let subtitle = if self.completed.is_some() {
-                        "Installed for this Windows account."
-                    } else {
-                        if option_env!("CLERK_SETUP_TOOLS_SHA256").is_some() {
-                            "PDF and image tools with offline OCR included."
-                        } else {
-                            "PDF and image tools, kept on your computer."
-                        }
-                    };
-                    ui.label(RichText::new(subtitle).color(MUTED));
-                });
-            });
+        fn destination(&self) -> Result<&Path, &anyhow::Error> {
+            if let Some(location) = &self.custom {
+                Ok(&location.target)
+            } else {
+                self.folder.as_deref()
+            }
         }
 
-        fn location(ui: &mut Ui, path: &Path) {
-            ui.label(RichText::new("Install folder").strong().color(INK));
-            ui.add_space(2.0);
-            ui.add(
-                Label::new(
-                    RichText::new(path.to_string_lossy())
-                        .monospace()
-                        .size(13.0)
-                        .color(MUTED),
-                )
-                .selectable(true)
-                .wrap(),
+        fn pick_location(&mut self) {
+            if self.worker.is_some() || self.completed.is_some() {
+                return;
+            }
+            let mut dialog = FileDialog::new().set_title("Choose a parent folder for The Clerk");
+            if let Ok(current) = self.destination() {
+                if let Some(parent) = current.ancestors().skip(1).find(|path| path.is_dir()) {
+                    dialog = dialog.set_directory(parent);
+                }
+            }
+            let Some(parent) = dialog.pick_folder() else {
+                return;
+            };
+            match custom_install_folder(&parent) {
+                Ok(target) => {
+                    self.custom = Some(Location { parent, target });
+                    self.location_error = None;
+                    self.error = None;
+                }
+                Err(error) => self.location_error = Some(format!("{error:#}")),
+            }
+        }
+
+        fn banner(&self, ui: &mut Ui) {
+            let (rect, _) =
+                ui.allocate_exact_size(vec2(ui.available_width(), 123.0), Sense::hover());
+            let paint = ui.painter_at(rect);
+            paint.rect_filled(rect, 12, CANVAS);
+            let art_width = (rect.height() * self.landscape.aspect_ratio()).min(rect.width());
+            let art = Rect::from_min_size(
+                rect.right_top() - vec2(art_width, 0.0),
+                vec2(art_width, rect.height()),
             );
+            Image::new((self.landscape.id(), art.size()))
+                .corner_radius(12)
+                .paint_at(ui, art);
+            let mut fade = egui::Mesh::default();
+            let left = rect.left() + rect.width() * 0.54;
+            let right = rect.left() + rect.width() * 0.84;
+            fade.colored_vertex(egui::pos2(left, rect.top()), CANVAS);
+            fade.colored_vertex(egui::pos2(right, rect.top()), Color32::TRANSPARENT);
+            fade.colored_vertex(egui::pos2(right, rect.bottom()), Color32::TRANSPARENT);
+            fade.colored_vertex(egui::pos2(left, rect.bottom()), CANVAS);
+            fade.add_triangle(0, 1, 2);
+            fade.add_triangle(0, 2, 3);
+            // Extend the ivory wash to the left edge; art begins at the right.
+            paint.rect_filled(
+                Rect::from_min_max(rect.min, egui::pos2(left, rect.bottom())),
+                0,
+                CANVAS,
+            );
+            paint.add(egui::Shape::mesh(fade));
+            ui.scope_builder(
+                UiBuilder::new().max_rect(rect.shrink2(vec2(12.0, 12.0))),
+                |ui| {
+                    ui.horizontal(|ui| {
+                        ui.add(
+                            Image::new((self.logo.id(), vec2(49.0, 49.0))).alt_text("The Clerk"),
+                        );
+                        ui.label(
+                            RichText::new(if self.completed.is_some() {
+                                "INSTALLED"
+                            } else {
+                                "WINDOWS SETUP"
+                            })
+                            .size(12.0)
+                            .strong()
+                            .color(FOREST),
+                        );
+                    });
+                    ui.add_space(1.0);
+                    let (title, subtitle) = if self.completed.is_some() {
+                        ("The Clerk is ready", "Installed for this Windows account.")
+                    } else {
+                        (
+                            "Set up The Clerk",
+                            "Your local workspace for PDFs and images.",
+                        )
+                    };
+                    ui.label(
+                        RichText::new(title)
+                            .font(the_clerk::ui_font::editorial(33.0))
+                            .color(FOREST),
+                    );
+                    ui.label(RichText::new(subtitle).size(13.0).color(MUTED));
+                },
+            );
+        }
+
+        fn location_text(ui: &mut Ui, path: &Path) {
+            Frame::new()
+                .fill(HOVER)
+                .corner_radius(7)
+                .inner_margin(9)
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.add(
+                        Label::new(
+                            RichText::new(path.to_string_lossy())
+                                .monospace()
+                                .size(13.0)
+                                .color(INK),
+                        )
+                        .selectable(true)
+                        .wrap(),
+                    );
+                });
+        }
+
+        fn destination_card(&mut self, ui: &mut Ui) {
+            card(ui, |ui| {
+                let mut change = false;
+                let mut reset = false;
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new("Install folder")
+                            .size(16.0)
+                            .strong()
+                            .color(INK),
+                    );
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if self.completed.is_none() {
+                            let enabled = self.worker.is_none();
+                            change = ui
+                                .add_enabled(enabled, Button::new("Change location…"))
+                                .on_hover_text("Choose an existing parent folder for The Clerk")
+                                .clicked();
+                            if self.custom.is_some() && self.folder.is_ok() {
+                                reset = ui
+                                    .add_enabled(enabled, Button::new("Use default"))
+                                    .clicked();
+                            }
+                        }
+                    });
+                });
+                if change {
+                    self.pick_location();
+                }
+                if reset {
+                    self.custom = None;
+                    self.location_error = None;
+                    self.error = None;
+                }
+                ui.add_space(1.0);
+                if let Some(done) = &self.completed {
+                    Self::location_text(ui, &done.folder);
+                    ui.label(
+                        RichText::new(if done.start_menu {
+                            "Start menu shortcut added."
+                        } else {
+                            "No Start menu shortcut was added."
+                        })
+                        .small()
+                        .color(MUTED),
+                    );
+                } else {
+                    match self.destination() {
+                        Ok(path) => Self::location_text(ui, path),
+                        Err(error) => {
+                            ui.label(RichText::new(format!("{error:#}")).color(ERROR));
+                        }
+                    };
+                    if let Some(error) = &self.location_error {
+                        ui.label(
+                            RichText::new(format!("Location unchanged: {error}"))
+                                .small()
+                                .color(ERROR),
+                        );
+                    }
+                    ui.label(
+                        RichText::new(if self.custom.is_some() {
+                            "Setup adds a The Clerk subfolder inside the folder you choose."
+                        } else {
+                            "Installs for this Windows account only. No administrator access needed."
+                        })
+                        .small()
+                        .color(MUTED),
+                    );
+                }
+            });
         }
 
         fn body(&mut self, ui: &mut Ui) {
             self.banner(ui);
-            ui.add_space(18.0);
-            Frame::new().fill(SHEET).stroke(Stroke::new(1.0_f32, LINE)).corner_radius(12).inner_margin(18)
-                .show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    if let Some(done) = &self.completed {
-                        Self::location(ui, &done.folder);
-                        ui.add_space(10.0);
-                        ui.label(if done.start_menu {
-                            "Start menu shortcut added."
-                        } else {
-                            "No Start menu shortcut was added."
-                        });
-                        for warning in &done.warnings {
-                            ui.label(RichText::new(warning).small().color(MUTED));
-                        }
-                    } else {
-                        match &self.folder {
-                            Ok(path) => Self::location(ui, path),
-                            Err(error) => { ui.label(RichText::new(format!("{error:#}")).color(ERROR)); }
-                        }
-                        ui.add_space(9.0);
-                        ui.add_enabled(
-                            self.worker.is_none() && self.folder.is_ok(),
-                            egui::Checkbox::new(&mut self.start_menu, "Add a Start menu shortcut"),
-                        );
-                        ui.label(RichText::new("Installs for this Windows account only. No administrator access needed.").small().color(MUTED));
-                    }
+            ui.add_space(8.0);
+            self.destination_card(ui);
+            ui.add_space(7.0);
+            if let Some(done) = &self.completed {
+                for warning in &done.warnings {
+                    notice(ui, "Check this detail", warning, WARNING, WARNING_FILL);
+                }
+            } else {
+                card(ui, |ui| {
+                    ui.add_enabled(
+                        self.worker.is_none() && self.destination().is_ok(),
+                        egui::Checkbox::new(&mut self.start_menu, "Add a Start menu shortcut"),
+                    );
+                    ui.label(
+                        RichText::new(
+                            "Optional. You can also open The Clerk from its install folder.",
+                        )
+                        .small()
+                        .color(MUTED),
+                    );
                 });
-            if let Some(error) = &self.error {
-                ui.add_space(8.0);
-                Frame::new()
-                    .fill(ERROR_FILL)
-                    .corner_radius(7)
-                    .inner_margin(10)
-                    .show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        ui.label(RichText::new(error).color(ERROR));
-                    });
             }
+            if let Some(error) = &self.error {
+                ui.add_space(6.0);
+                let title = if self.completed.is_some() {
+                    "Could not open The Clerk"
+                } else {
+                    "Could not complete setup"
+                };
+                notice(ui, title, error, ERROR, ERROR_FILL);
+            }
+            ui.add_space(8.0);
+            reassurance(ui);
         }
 
         fn footer(&mut self, ui: &mut Ui) {
@@ -309,9 +506,9 @@ mod launcher {
                     let label = if self.error.is_some() {
                         "Try again"
                     } else {
-                        "Install"
+                        "Install The Clerk"
                     };
-                    if primary(ui, label, self.folder.is_ok()).clicked() {
+                    if primary(ui, label, self.destination().is_ok()).clicked() {
                         if let Err(error) = self.start(ui.ctx()) {
                             self.error = Some(format!("{error:#}"));
                         }
@@ -326,25 +523,111 @@ mod launcher {
         fn show(&mut self, ctx: &egui::Context) {
             self.poll(ctx);
             egui::TopBottomPanel::bottom("setup-actions")
-                .min_height(64.0)
+                .min_height(60.0)
                 .resizable(false)
                 .frame(
                     Frame::new()
                         .fill(SHEET)
                         .stroke(Stroke::new(1.0_f32, LINE))
-                        .inner_margin(egui::Margin::symmetric(26, 12)),
+                        .inner_margin(egui::Margin::symmetric(22, 10)),
                 )
                 .show(ctx, |ui| self.footer(ui));
             egui::CentralPanel::default()
                 .frame(
                     Frame::new()
                         .fill(CANVAS)
-                        .inner_margin(egui::Margin::symmetric(26, 24)),
+                        .inner_margin(egui::Margin::symmetric(20, 10)),
                 )
                 .show(ctx, |ui| {
                     egui::ScrollArea::vertical().show(ui, |ui| self.body(ui));
                 });
         }
+    }
+
+    fn card(ui: &mut Ui, content: impl FnOnce(&mut Ui)) {
+        Frame::new()
+            .fill(SHEET)
+            .stroke(Stroke::new(1.0_f32, LINE))
+            .corner_radius(12)
+            .inner_margin(12)
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                content(ui);
+            });
+    }
+
+    fn notice(ui: &mut Ui, title: &str, text: &str, ink: Color32, fill: Color32) {
+        Frame::new()
+            .fill(fill)
+            .corner_radius(8)
+            .inner_margin(10)
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.label(RichText::new(title).strong().color(ink));
+                ui.add(
+                    Label::new(RichText::new(text).small().color(ink))
+                        .selectable(true)
+                        .wrap(),
+                );
+            });
+    }
+
+    fn reassurance(ui: &mut Ui) {
+        ui.columns(2, |columns| {
+            feature(
+                &mut columns[0],
+                "Local by design",
+                "Files stay on this computer.",
+                false,
+            );
+            if BUNDLED_OCR {
+                feature(
+                    &mut columns[1],
+                    "Offline OCR included",
+                    "Make scanned PDFs searchable.",
+                    true,
+                );
+            } else {
+                feature(
+                    &mut columns[1],
+                    "No Clerk account",
+                    "Open files and get straight to work.",
+                    true,
+                );
+            }
+        });
+    }
+
+    fn feature(ui: &mut Ui, title: &str, description: &str, scanner: bool) {
+        ui.horizontal_top(|ui| {
+            let (badge, _) = ui.allocate_exact_size(vec2(30.0, 30.0), Sense::hover());
+            let paint = ui.painter();
+            paint.rect_filled(badge, 8, SAGE);
+            let edge = Stroke::new(1.5_f32, FOREST);
+            let center = badge.center();
+            if scanner {
+                let corners = [[-1.0, -1.0], [1.0, -1.0], [-1.0, 1.0], [1.0, 1.0]];
+                for [x, y] in corners {
+                    let a = center + vec2(7.5 * x, 7.5 * y);
+                    paint.line_segment([a, a - vec2(4.0 * x, 0.0)], edge);
+                    paint.line_segment([a, a - vec2(0.0, 4.0 * y)], edge);
+                }
+                paint.line_segment([center - vec2(4.0, 0.0), center + vec2(4.0, 0.0)], edge);
+            } else {
+                paint.rect_stroke(
+                    Rect::from_center_size(center - vec2(0.0, 1.5), vec2(15.0, 10.0)),
+                    2,
+                    edge,
+                    StrokeKind::Inside,
+                );
+                let base = center + vec2(0.0, 6.5);
+                paint.line_segment([base - vec2(8.0, 0.0), base + vec2(8.0, 0.0)], edge);
+            }
+            ui.vertical(|ui| {
+                ui.label(RichText::new(title).size(13.0).strong().color(INK));
+                ui.label(RichText::new(description).size(12.0).color(MUTED));
+            });
+        });
     }
 
     fn primary(ui: &mut Ui, text: &str, enabled: bool) -> egui::Response {
@@ -389,8 +672,7 @@ mod launcher {
         let options = eframe::NativeOptions {
             viewport: egui::ViewportBuilder::default()
                 .with_inner_size(SIZE)
-                .with_min_inner_size(SIZE)
-                .with_resizable(false)
+                .with_min_inner_size(MIN_SIZE)
                 .with_icon(logo.clone()),
             ..Default::default()
         };
@@ -413,11 +695,15 @@ mod launcher {
         use super::*;
 
         fn frame(setup: &mut Setup, ctx: &egui::Context) -> egui::FullOutput {
+            frame_at(setup, ctx, SIZE)
+        }
+
+        fn frame_at(setup: &mut Setup, ctx: &egui::Context, size: [f32; 2]) -> egui::FullOutput {
             ctx.run(
                 egui::RawInput {
                     screen_rect: Some(egui::Rect::from_min_size(
                         egui::Pos2::ZERO,
-                        egui::Vec2::from(SIZE),
+                        egui::Vec2::from(size),
                     )),
                     ..Default::default()
                 },
@@ -450,8 +736,69 @@ mod launcher {
             assert!(visible(&output, "Set up The Clerk"));
             assert!(visible(&output, "Install folder"));
             assert!(visible(&output, "Add a Start menu shortcut"));
+            assert!(visible(&output, "Change location…"));
+            assert!(visible(&output, "Install The Clerk"));
+            assert!(visible(&output, "Local by design"));
+            assert!(visible(
+                &output,
+                if BUNDLED_OCR {
+                    "Offline OCR included"
+                } else {
+                    "No Clerk account"
+                }
+            ));
             assert!(!setup.start_menu);
             assert!(setup.completed.is_none() && setup.worker.is_none());
+        }
+
+        #[test]
+        fn compact_layout_keeps_location_and_install_choices_visible() {
+            let ctx = egui::Context::default();
+            configure(&ctx);
+            let mut setup = Setup::new(
+                &ctx,
+                Ok(PathBuf::from(
+                    r"C:\Users\Example\AppData\Local\Programs\The Clerk",
+                )),
+                &icon(),
+            );
+            let output = frame_at(&mut setup, &ctx, MIN_SIZE);
+            for label in [
+                "Set up The Clerk",
+                "Change location…",
+                "Add a Start menu shortcut",
+                "Install The Clerk",
+                "Cancel",
+            ] {
+                assert!(visible(&output, label), "{label} clipped");
+            }
+        }
+
+        #[test]
+        fn failed_install_preserves_the_custom_destination_and_retry() {
+            let ctx = egui::Context::default();
+            configure(&ctx);
+            let mut setup = Setup::new(&ctx, Ok("Default folder".into()), &icon());
+            let target = PathBuf::from(r"D:\Local Apps\The Clerk");
+            setup.custom = Some(Location {
+                parent: r"D:\Local Apps".into(),
+                target: target.clone(),
+            });
+            let (sender, receiver) = mpsc::channel();
+            setup.worker = Some(receiver);
+            let working = frame(&mut setup, &ctx);
+            assert!(visible(&working, "Installing for this account"));
+            assert!(!visible(&working, "Install The Clerk"));
+            sender
+                .send(Err(anyhow::anyhow!("Folder is not writable.")))
+                .unwrap();
+            let failed = frame(&mut setup, &ctx);
+            assert!(visible(&failed, "Could not complete setup"));
+            assert!(visible(&failed, "Folder is not writable."));
+            assert!(visible(&failed, "Try again"));
+            assert!(visible(&failed, "Use default"));
+            assert_eq!(setup.destination().unwrap(), target);
+            assert!(setup.completed.is_none());
         }
 
         #[test]

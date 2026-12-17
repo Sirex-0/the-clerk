@@ -5,6 +5,9 @@
 use std::path::PathBuf;
 
 #[cfg(not(windows))]
+use std::path::Path;
+
+#[cfg(not(windows))]
 use anyhow::Result;
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -36,12 +39,22 @@ pub fn install(_options: &SetupOptions) -> Result<SetupReport> {
 }
 
 #[cfg(not(windows))]
+pub fn custom_install_dir(_parent: &Path) -> Result<PathBuf> {
+    anyhow::bail!("The Clerk Setup is only available for Windows")
+}
+
+#[cfg(not(windows))]
+pub fn install_at(_options: &SetupOptions, _parent: &Path) -> Result<SetupReport> {
+    anyhow::bail!("The Clerk Setup is only available for Windows")
+}
+
+#[cfg(not(windows))]
 pub fn verify_bundle() -> Result<()> {
     anyhow::bail!("The Clerk Setup is only available for Windows")
 }
 
 #[cfg(windows)]
-pub use platform::{default_install_dir, install, verify_bundle};
+pub use platform::{custom_install_dir, default_install_dir, install, install_at, verify_bundle};
 
 #[cfg(any(windows, test))]
 mod portable_tools;
@@ -59,6 +72,7 @@ mod bundle {
 
     pub(super) const GUI: &str = "the-clerk-gui.exe";
     pub(super) const CLI: &str = "the-clerk.exe";
+    pub(super) const INSTALL_NAME: &str = "The Clerk";
     const NOTICES: &str = "Third-party notices.zip";
     const MAX_NOTICES: u64 = 128 * 1024 * 1024;
     const MAX_EXE: u64 = 512 * 1024 * 1024;
@@ -135,12 +149,25 @@ mod bundle {
     pub(super) fn check_directory(path: &Path) -> Result<()> {
         let metadata = fs::symlink_metadata(path)
             .with_context(|| format!("Missing directory: {}", path.display()))?;
+        check_directory_metadata(path, &metadata)
+    }
+
+    pub(super) fn check_directory_metadata(path: &Path, metadata: &Metadata) -> Result<()> {
         ensure!(
-            metadata.is_dir() && !is_reparse(&metadata),
+            metadata.is_dir() && !is_reparse(metadata),
             "Expected an ordinary local directory, not a link: {}",
             path.display()
         );
         Ok(())
+    }
+
+    pub(super) fn custom_child(parent: &Path) -> Result<PathBuf> {
+        check_directory(parent)?;
+        let child = parent.join(INSTALL_NAME);
+        if let Some(metadata) = metadata_if_present(&child)? {
+            check_directory_metadata(&child, &metadata)?;
+        }
+        Ok(child)
     }
 
     pub(super) fn make_child_dir(path: &Path) -> Result<()> {
@@ -755,6 +782,36 @@ mod bundle {
         }
 
         #[test]
+        fn custom_child_only_contains_verified_release_and_keeps_user_files() -> Result<()> {
+            let dir = tempfile::tempdir()?;
+            let parent = dir.path().join("My custom install folder");
+            fs::create_dir(&parent)?;
+            let sibling = parent.join("existing.txt");
+            fs::write(&sibling, "user file")?;
+            let install_dir = custom_child(&parent)?;
+            assert_eq!(install_dir, parent.join(INSTALL_NAME));
+            assert!(!install_dir.exists());
+            let payload = dir.path().join("payload");
+            let pinned = make_payload(&payload, 21)?;
+            let release = install_bundle(&payload, &install_dir, pinned, no_replace)?;
+            assert_eq!(custom_child(&parent)?, install_dir);
+            assert_eq!(
+                install_bundle(&payload, &install_dir, pinned, no_replace)?,
+                release
+            );
+            assert_eq!(release.parent(), Some(install_dir.as_path()));
+            assert_eq!(fs::read(sibling)?, b"user file");
+            assert_eq!(fs::read(payload.join(GUI))?, pe(0x8664, 2, 21));
+            let occupied = dir.path().join("Occupied");
+            fs::create_dir(&occupied)?;
+            let user_file = occupied.join(INSTALL_NAME);
+            fs::write(&user_file, "not an app folder")?;
+            assert!(custom_child(&occupied).is_err());
+            assert_eq!(fs::read(user_file)?, b"not an app folder");
+            Ok(())
+        }
+
+        #[test]
         fn refuses_to_overwrite_a_changed_existing_install() -> Result<()> {
             let dir = tempfile::tempdir()?;
             let payload = dir.path().join("payload");
@@ -777,6 +834,8 @@ mod bundle {
             let elsewhere = dir.path().join("elsewhere");
             fs::create_dir(&elsewhere)?;
             std::os::unix::fs::symlink(&elsewhere, &install_dir)?;
+            assert!(custom_child(dir.path()).is_err());
+            assert!(custom_child(&install_dir).is_err());
             assert!(install_bundle(&payload, &install_dir, pinned, no_replace).is_err());
             assert_eq!(fs::read_dir(&elsewhere)?.count(), 0);
             fs::remove_file(&install_dir)?;
@@ -790,9 +849,11 @@ mod bundle {
 
 #[cfg(windows)]
 mod platform {
-    use std::ffi::OsString;
+    use std::ffi::{OsStr, OsString};
+    use std::fs::{File, OpenOptions};
     use std::io::{Read, Write};
     use std::os::windows::ffi::{OsStrExt, OsStringExt};
+    use std::os::windows::fs::OpenOptionsExt;
     use std::path::{Component, Path, PathBuf, Prefix};
     use std::process::Command;
 
@@ -801,18 +862,20 @@ mod platform {
     use windows::core::{w, Interface, GUID, PCWSTR};
     use windows::Win32::Foundation::HANDLE;
     use windows::Win32::Storage::FileSystem::{
-        GetDriveTypeW, MoveFileExW, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH,
+        GetDriveTypeW, MoveFileExW, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+        FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES, FILE_SHARE_READ, MOVEFILE_REPLACE_EXISTING,
+        MOVEFILE_WRITE_THROUGH,
     };
     use windows::Win32::System::Com::{
         CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, IPersistFile,
-        CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED,
+        CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, STGM_READ, STGM_SHARE_DENY_WRITE,
     };
     use windows::Win32::UI::Shell::{
         FOLDERID_LocalAppData, FOLDERID_Programs, IShellLinkW, SHGetKnownFolderPath, ShellLink,
-        KF_FLAG_DONT_VERIFY,
+        KF_FLAG_DONT_VERIFY, SLGP_RAWPATH,
     };
 
-    use super::bundle::{self, Expected, Hash, CLI, GUI};
+    use super::bundle::{self, Expected, Hash, CLI, GUI, INSTALL_NAME};
     use super::{SetupOptions, SetupReport};
 
     const MANAGED_LINK: &str = ".clerk-start-menu-link";
@@ -822,7 +885,7 @@ mod platform {
     pub fn default_install_dir() -> Result<PathBuf> {
         Ok(known_folder(&FOLDERID_LocalAppData)?
             .join("Programs")
-            .join("The Clerk"))
+            .join(INSTALL_NAME))
     }
 
     #[cfg(feature = "windows-setup-embedded")]
@@ -841,17 +904,44 @@ mod platform {
         }
     }
 
+    /// Inspect a selected parent without writing anything to it. Both the
+    /// picker and installation show/use this exact child, not the parent itself.
+    pub fn custom_install_dir(parent: &Path) -> Result<PathBuf> {
+        validate_custom_parent_path(parent)?;
+        check_dir_chain(parent)?;
+        bundle::custom_child(parent)
+    }
+
     pub fn install(options: &SetupOptions) -> Result<SetupReport> {
+        install_into(options, default_install_dir()?, false)
+    }
+
+    pub fn install_at(options: &SetupOptions, parent: &Path) -> Result<SetupReport> {
+        install_into(options, custom_install_dir(parent)?, true)
+    }
+
+    fn install_into(options: &SetupOptions, root: PathBuf, custom: bool) -> Result<SetupReport> {
         let pinned = expected_payload()?;
         #[cfg(not(feature = "windows-setup-embedded"))]
         let payload = verify_companions(pinned)?;
-        let root = default_install_dir()?;
-        let programs = root.parent().context("Missing per-user Programs folder")?;
-        let local = programs
-            .parent()
-            .context("Missing per-user application data folder")?;
-        check_dir_chain(local)?;
-        bundle::make_child_dir(programs)?;
+        let parent = root.parent().context("Missing install parent folder")?;
+        // The picker performs read-only preflight, but on the worker hold the
+        // ordinary directory handles until writes finish. No share-delete keeps
+        // a directory from being swapped for a junction after we check it.
+        let _custom_guards = if custom {
+            let mut held = lock_custom_parent(parent)?;
+            bundle::make_child_dir(&root)
+                .context("Choose an install folder your Windows account can write to")?;
+            held.push(lock_directory(&root)?);
+            held
+        } else {
+            let local = parent
+                .parent()
+                .context("Missing per-user application data folder")?;
+            check_dir_chain(local)?;
+            bundle::make_child_dir(parent)?;
+            Vec::new()
+        };
         let commit = |from: &Path, to: &Path| move_path(from, to, false);
         #[cfg(feature = "windows-setup-embedded")]
         let release = bundle::install_with(
@@ -1011,6 +1101,86 @@ mod platform {
         Ok(())
     }
 
+    fn safe_parent_segment(segment: &OsStr) -> bool {
+        let component: Vec<_> = segment.encode_wide().collect();
+        if component.is_empty()
+            || component.last().is_some_and(|c| matches!(*c, 32 | 46))
+            || component
+                .iter()
+                .any(|&c| matches!(c, 0..=31 | 34 | 42 | 47 | 58 | 60 | 62 | 63 | 92 | 124))
+        {
+            return false;
+        }
+        // Win32 recognizes DOS devices even with filename extensions.
+        let name = segment.to_string_lossy();
+        let stem = name
+            .split('.')
+            .next()
+            .unwrap_or_default()
+            .trim_end()
+            .to_ascii_uppercase();
+        !matches!(
+            stem.as_str(),
+            "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$" | "CLOCK$"
+        ) && !["COM", "LPT"].iter().any(|prefix| {
+            stem.strip_prefix(prefix).is_some_and(|n| {
+                matches!(
+                    n,
+                    "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
+                )
+            })
+        })
+    }
+
+    fn validate_custom_parent_path(path: &Path) -> Result<()> {
+        let mut parts = path.components();
+        ensure!(
+            matches!(parts.next(), Some(Component::Prefix(p)) if matches!(p.kind(), Prefix::Disk(_)))
+                && matches!(parts.next(), Some(Component::RootDir)),
+            "Choose a folder on a local drive, not a network, relative, or device path"
+        );
+        let rest = parts.clone();
+        ensure!(
+            parts.next().is_some(),
+            "Choose a folder below the root of the drive"
+        );
+        ensure!(
+            rest.clone()
+                .all(|p| matches!(p, Component::Normal(s) if safe_parent_segment(s))),
+            "The selected folder contains an unsafe Windows path component"
+        );
+        Ok(())
+    }
+
+    fn lock_directory(path: &Path) -> Result<File> {
+        let handle = OpenOptions::new()
+            .read(true)
+            // List access participates in Win32 sharing checks; a metadata-
+            // only handle would not prevent rename/deletion.
+            .access_mode((FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES).0)
+            .share_mode(FILE_SHARE_READ.0)
+            .custom_flags((FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT).0)
+            .open(path)
+            .with_context(|| format!("Cannot safely open install folder: {}", path.display()))?;
+        bundle::check_directory_metadata(path, &handle.metadata()?)?;
+        Ok(handle)
+    }
+
+    fn lock_custom_parent(path: &Path) -> Result<Vec<File>> {
+        validate_custom_parent_path(path)?;
+        let mut current = local_drive_root(path)?;
+        bundle::check_directory(&current)?;
+        let mut handles = Vec::new();
+        for part in path.components().skip(2) {
+            let Component::Normal(segment) = part else {
+                bail!("An install folder contains an unsafe path component");
+            };
+            current.push(segment);
+            handles.push(lock_directory(&current)?);
+        }
+        Ok(handles)
+    }
+
     fn move_path(from: &Path, to: &Path, replace_file: bool) -> Result<()> {
         let from = wide(from)?;
         let to = wide(to)?;
@@ -1060,6 +1230,51 @@ mod platform {
         Ok(())
     }
 
+    fn shortcut_install_root(shortcut: &Path) -> Result<PathBuf> {
+        let _apartment = Apartment::initialize()?;
+        let file = wide(shortcut)?;
+        let mut target = vec![0_u16; 32_768];
+        // SAFETY: Load a previously verified owned link read-only. RAWPATH
+        // returns the stored target without resolving or following it.
+        unsafe {
+            let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?;
+            let persist: IPersistFile = link.cast()?;
+            persist.Load(PCWSTR(file.as_ptr()), STGM_READ | STGM_SHARE_DENY_WRITE)?;
+            link.GetPath(&mut target, std::ptr::null_mut(), SLGP_RAWPATH.0 as u32)?;
+        }
+        let end = target
+            .iter()
+            .position(|&unit| unit == 0)
+            .context("Shortcut target is too long")?;
+        let executable = PathBuf::from(OsString::from_wide(&target[..end]));
+        release_install_root(&executable)
+    }
+
+    fn release_install_root(executable: &Path) -> Result<PathBuf> {
+        ensure!(
+            executable.file_name() == Some(OsStr::new(GUI)),
+            "Unrecognized shortcut target"
+        );
+        let release = executable
+            .parent()
+            .context("Shortcut target has no application folder")?;
+        ensure!(
+            release
+                .file_name()
+                .and_then(OsStr::to_str)
+                .is_some_and(|name| {
+                    name.strip_prefix("app-").is_some_and(|hash| {
+                        hash.len() == 32 && hash.bytes().all(|b| b.is_ascii_hexdigit())
+                    })
+                }),
+            "Unrecognized shortcut application folder"
+        );
+        Ok(release
+            .parent()
+            .context("Shortcut target has no install folder")?
+            .to_owned())
+    }
+
     fn read_link_record(path: &Path) -> Result<Option<Vec<Hash>>> {
         if bundle::metadata_if_present(path)?.is_none() {
             return Ok(None);
@@ -1097,12 +1312,17 @@ mod platform {
         let record = dir.join(MANAGED_LINK);
         let known = read_link_record(&record)?;
         let previous = if bundle::metadata_if_present(&shortcut)?.is_some() {
-            let digest = bundle::hash_reader(&mut bundle::open_regular(&shortcut)?, LINK_LIMIT)?;
+            let mut existing = bundle::open_regular(&shortcut)?;
+            let digest = bundle::hash_reader(&mut existing, LINK_LIMIT)?;
             ensure!(
                 known
                     .as_ref()
                     .is_some_and(|hashes| hashes.contains(&digest)),
                 "A shortcut named The Clerk already exists and was not overwritten"
+            );
+            ensure!(
+                shortcut_install_root(&shortcut)? == dir,
+                "The existing The Clerk shortcut points to a different install folder and was not overwritten"
             );
             Some(digest)
         } else {
@@ -1146,5 +1366,51 @@ mod platform {
             "The Start Menu shortcut could not be verified"
         );
         Ok(())
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn custom_parent_path_requires_an_ordinary_absolute_local_drive_path() {
+            for allowed in [r"C:\Users\Alice\My Apps", r"D:\Software", r"E:\PDF ü"] {
+                validate_custom_parent_path(Path::new(allowed)).unwrap();
+            }
+            for refused in [
+                r"C:\",
+                "C:relative",
+                "relative",
+                r"\Apps",
+                r"\\host\share\Apps",
+                r"\\?\C:\Apps",
+                r"\\.\C:\Apps",
+                r"C:\Apps\..\Documents",
+                r"C:\Apps:stream",
+                r"C:\Apps\NUL.txt",
+                r"C:\Apps\LPT¹",
+                r"C:\Apps.",
+                "C:\\Apps ",
+            ] {
+                assert!(
+                    validate_custom_parent_path(Path::new(refused)).is_err(),
+                    "accepted {refused:?}"
+                );
+            }
+        }
+
+        #[test]
+        fn recognizes_managed_shortcut_root_without_following_the_target() -> Result<()> {
+            let root = Path::new(r"D:\My Apps\The Clerk");
+            let release = root.join("app-123456789012345678901234567890ab");
+            assert_eq!(release_install_root(&release.join(GUI))?, root);
+            assert!(release_install_root(&root.join(GUI)).is_err());
+            assert!(release_install_root(&release.join(CLI)).is_err());
+            assert_ne!(
+                release_install_root(&release.join(GUI))?,
+                Path::new(r"C:\Other\The Clerk")
+            );
+            Ok(())
+        }
     }
 }

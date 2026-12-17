@@ -1,6 +1,13 @@
 # Build and verify The Clerk's self-contained Windows x64 setup with Rust/MSVC.
 [CmdletBinding()]
-param([string]$Output = 'dist', [string]$ToolsArchive = '')
+param(
+    [string]$Output = 'dist',
+    [string]$ToolsArchive = '',
+    [switch]$RequireSignedRelease,
+    [string]$PublisherThumbprint = '',
+    [string]$TimestampUrl = '',
+    [string]$SignToolPath = ''
+)
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 
@@ -149,6 +156,16 @@ function Write-Payload([string]$Path, [string[]]$Files) {
 if ([Environment]::OSVersion.Platform -ne [PlatformID]::Win32NT) {
     throw 'Run this script on Windows with the Rust MSVC target and the Visual Studio Build Tools.'
 }
+. (Join-Path $PSScriptRoot 'windows-authenticode.ps1')
+$signingOptions = @{ Required = $RequireSignedRelease }
+foreach ($name in @('PublisherThumbprint', 'TimestampUrl', 'SignToolPath')) {
+    if ($PSBoundParameters.ContainsKey($name)) {
+        # Explicit blank CI variables are a signed-build configuration error,
+        # not permission to silently produce an unsigned beta.
+        $signingOptions[$name] = $PSBoundParameters[$name]
+    }
+}
+$signing = New-ClerkSigningConfig @signingOptions
 Add-Type -AssemblyName System.IO.Compression
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 
@@ -175,8 +192,10 @@ try {
     $stage = Join-Path $out ('.clerk-setup-' + [guid]::NewGuid().ToString())
     $noticesStage = Join-Path $stage 'notices'
     $verificationStage = Join-Path $stage 'verify'
+    $binariesStage = Join-Path $stage 'first-party'
     [IO.Directory]::CreateDirectory($noticesStage) | Out-Null
     [IO.Directory]::CreateDirectory($verificationStage) | Out-Null
+    [IO.Directory]::CreateDirectory($binariesStage) | Out-Null
 
     $target = 'x86_64-pc-windows-msvc'
     [Environment]::SetEnvironmentVariable('CARGO_ENCODED_RUSTFLAGS', $null, 'Process')
@@ -188,10 +207,18 @@ try {
         '--bin','the-clerk','--bin','the-clerk-gui')
 
     $bin = Join-Path $metadata.target_directory "$target/release"
-    $cli = Join-Path $bin 'the-clerk.exe'
-    $gui = Join-Path $bin 'the-clerk-gui.exe'
+    $cli = Join-Path $binariesStage 'the-clerk.exe'
+    $gui = Join-Path $binariesStage 'the-clerk-gui.exe'
+    # Do not sign or rewrite Cargo's cached binaries. The exact staged copies
+    # are signed, verified, hashed, and embedded in the finished launcher.
+    [IO.File]::Copy((Join-Path $bin 'the-clerk.exe'), $cli, $false)
+    [IO.File]::Copy((Join-Path $bin 'the-clerk-gui.exe'), $gui, $false)
     Assert-X64Pe $cli
     Assert-X64Pe $gui
+    if ($null -ne $signing) {
+        Protect-ClerkExecutable $signing $cli
+        Protect-ClerkExecutable $signing $gui
+    }
     Run $cli @('--help')
 
     $notices = Join-Path $stage 'Third-party notices.zip'
@@ -222,6 +249,9 @@ try {
     $testLauncher = Join-Path $verificationStage $launcherName
     [IO.File]::Copy((Join-Path $bin 'the-clerk-setup.exe'), $testLauncher, $false)
     Assert-X64Pe $testLauncher
+    if ($null -ne $signing) {
+        Protect-ClerkExecutable $signing $testLauncher
+    }
     $check = Start-Process -FilePath $testLauncher -WorkingDirectory $verificationStage -ArgumentList '--verify-bundle' -PassThru
     try {
         if (-not $check.WaitForExit(60000)) {
@@ -233,6 +263,10 @@ try {
     } finally {
         $check.Dispose()
     }
+    if ($null -ne $signing) {
+        # Attest the exact file that passed bundle verification and is about to ship.
+        Assert-ClerkAuthenticode $signing $testLauncher
+    }
     $sha = Get-Sha256 $testLauncher
     $stagedChecksum = "$testLauncher.sha256"
     Set-Content -LiteralPath $stagedChecksum -Encoding ascii -Value "$sha  $launcherName"
@@ -240,7 +274,11 @@ try {
     # publishes on the same filesystem even when the target is on another drive.
     [IO.File]::Move($testLauncher, $launcher)
     [IO.File]::Move($stagedChecksum, $checksum)
-    Write-Host "Verified standalone Windows setup: $launcher"
+    if ($null -ne $signing) {
+        Write-Host "Verified Authenticode-signed standalone Windows setup: $launcher"
+    } else {
+        Write-Host "Verified standalone Windows setup (unsigned beta): $launcher"
+    }
 } finally {
     if ($stage -and (Test-Path -LiteralPath $stage)) {
         Remove-Item -LiteralPath $stage -Recurse -Force
