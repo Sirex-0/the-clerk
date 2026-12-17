@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::Duration;
 
-use anyhow::{ensure, Context, Result};
+use anyhow::{bail, ensure, Context, Result};
 use eframe::egui::{
     self, vec2, Align, Button, Color32, Frame, Label, Layout, RichText, ScrollArea, Stroke,
     TextEdit, Ui,
@@ -110,6 +110,10 @@ enum Tool {
     Merge,
     Select,
     Rotate,
+    Crop,
+    Number,
+    Watermark,
+    Replace,
     Jpg,
     Word,
     Slides,
@@ -118,12 +122,26 @@ enum Tool {
     FromJpg,
     FromOffice,
     FromHtml,
+    Compare,
+    Redact,
+    Protect,
+    Unlock,
+    Signature,
 }
 
 const GROUPS: &[(&str, &[Tool])] = &[
     (
         "PDF TOOLS",
-        &[Tool::Optimize, Tool::Merge, Tool::Select, Tool::Rotate],
+        &[
+            Tool::Optimize,
+            Tool::Merge,
+            Tool::Select,
+            Tool::Rotate,
+            Tool::Crop,
+            Tool::Number,
+            Tool::Watermark,
+            Tool::Replace,
+        ],
     ),
     (
         "EXPORT PDF",
@@ -132,6 +150,16 @@ const GROUPS: &[(&str, &[Tool])] = &[
     (
         "CREATE PDF",
         &[Tool::FromJpg, Tool::FromOffice, Tool::FromHtml],
+    ),
+    (
+        "REVIEW & SECURITY",
+        &[
+            Tool::Compare,
+            Tool::Redact,
+            Tool::Protect,
+            Tool::Unlock,
+            Tool::Signature,
+        ],
     ),
 ];
 
@@ -143,6 +171,10 @@ impl Tool {
             Self::Merge => ("Merge PDFs", "merge", "Combine two or more PDFs in the order shown below."),
             Self::Select => ("Organize pages", "select-pages", "Extract or reorder pages. Omit any pages you want to remove from the new copy."),
             Self::Rotate => ("Rotate pages", "rotate", "Choose a clockwise rotation for the entire PDF or just selected pages."),
+            Self::Crop => ("Crop pages", "crop", "Trim the visible area by setting how much to remove from each edge. Cropping does not remove hidden content."),
+            Self::Number => ("Page numbers", "number-pages", "Put a page number at the bottom center of each selected page."),
+            Self::Watermark => ("Watermark", "watermark", "Add diagonal text to the selected pages, such as DRAFT or CONFIDENTIAL."),
+            Self::Replace => ("Find & replace", "replace-text", "Replace existing text in supported PDFs. Scans and some fonts aren't supported; text doesn't reflow."),
             Self::Jpg => ("PDF to JPG", "pdf-to-jpg", "Save one JPG per page using Poppler. Higher resolutions produce larger images."),
             Self::Word => ("PDF to Word", "pdf-to-docx", "Export editable text to DOCX with Poppler (pdftotext). No images, original layout or OCR."),
             Self::Slides => ("PDF to PowerPoint", "pdf-to-pptx", "Create one image per slide with Poppler (pdftoppm). Slide text will not be editable."),
@@ -151,6 +183,11 @@ impl Tool {
             Self::FromJpg => ("JPG to PDF", "jpg-to-pdf", "Each image becomes a page in the order shown. Original photo metadata is kept."),
             Self::FromOffice => ("Office to PDF", "office-to-pdf", "DOCX and PPTX use local LibreOffice. XLSX exports cell values as text and may include hidden rows and columns."),
             Self::FromHtml => ("HTML to PDF", "html-to-pdf", "Import UTF-8 text, headings and lists. Western European text only. No CSS, scripts or images."),
+            Self::Compare => ("Compare PDFs", "compare", "Create an HTML report showing visual changes between two PDF versions. Requires Poppler."),
+            Self::Redact => ("Redact area", "redact", "Cover a rectangle and flatten every page into images, removing selectable text and interactive elements. Check the saved copy before sharing."),
+            Self::Protect => ("Protect PDF", "protect", "Encrypt a new copy with passwords. Keep both passwords somewhere safe."),
+            Self::Unlock => ("Unlock PDF", "unlock", "Save a copy without password protection. You need a valid password for the original."),
+            Self::Signature => ("Typed signature", "stamp-signature", "Place a typed name at the lower right. This is not a digital signature and does not verify identity."),
         }
     }
 
@@ -159,7 +196,7 @@ impl Tool {
             Self::FromJpg => ("JPEG images", &["jpg", "jpeg"]),
             Self::FromOffice => ("Office document", &["docx", "pptx", "xlsx"]),
             Self::FromHtml => ("HTML file", &["html", "htm"]),
-            Self::Merge => ("PDF files", &["pdf"]),
+            Self::Merge | Self::Compare => ("PDF files", &["pdf"]),
             _ => ("PDF file", &["pdf"]),
         }
     }
@@ -176,7 +213,21 @@ impl Tool {
     }
 
     fn multiple(self) -> bool {
-        matches!(self, Self::Merge | Self::FromJpg)
+        matches!(self, Self::Merge | Self::FromJpg | Self::Compare)
+    }
+
+    fn has_page_selection(self) -> bool {
+        matches!(
+            self,
+            Self::Select
+                | Self::Rotate
+                | Self::Crop
+                | Self::Number
+                | Self::Watermark
+                | Self::Replace
+                | Self::Redact
+                | Self::Signature
+        )
     }
 
     fn output_type(self) -> &'static str {
@@ -185,7 +236,7 @@ impl Tool {
             Self::Word => "docx",
             Self::Slides => "pptx",
             Self::Excel => "xlsx",
-            Self::Html => "html",
+            Self::Html | Self::Compare => "html",
             _ => "pdf",
         }
     }
@@ -197,6 +248,15 @@ impl Tool {
             Self::Merge => "-merged",
             Self::Select => "-selected",
             Self::Rotate => "-rotated",
+            Self::Crop => "-cropped",
+            Self::Number => "-numbered",
+            Self::Watermark => "-watermarked",
+            Self::Replace => "-edited",
+            Self::Compare => "-comparison",
+            Self::Redact => "-redacted",
+            Self::Protect => "-protected",
+            Self::Unlock => "-unlocked",
+            Self::Signature => "-signature",
             Self::Jpg => return first.with_file_name(format!("{stem}-pages")),
             _ => "",
         };
@@ -211,6 +271,16 @@ struct Job {
     pages: String,
     degrees: u16,
     dpi: u32,
+    margins: [f64; 4],
+    first_number: u32,
+    watermark: String,
+    find_text: String,
+    replace_with: String,
+    redaction: [f64; 4],
+    redact_dpi: u32,
+    password: String,
+    owner_password: String,
+    signature: String,
 }
 
 impl Default for Job {
@@ -222,7 +292,36 @@ impl Default for Job {
             pages: String::new(),
             degrees: 90,
             dpi: 150,
+            margins: [0.0; 4],
+            first_number: 1,
+            watermark: String::new(),
+            find_text: String::new(),
+            replace_with: String::new(),
+            redaction: [0.0; 4],
+            redact_dpi: 144,
+            password: String::new(),
+            owner_password: String::new(),
+            signature: String::new(),
         }
+    }
+}
+
+struct Secret(Vec<u8>);
+
+impl Secret {
+    fn take(field: &mut String) -> Self {
+        Self(std::mem::take(field).into_bytes())
+    }
+
+    fn value(&self) -> &str {
+        std::str::from_utf8(&self.0).expect("a String is always UTF-8")
+    }
+}
+
+impl Drop for Secret {
+    fn drop(&mut self) {
+        self.0.fill(0);
+        std::hint::black_box(&mut self.0);
     }
 }
 
@@ -237,10 +336,14 @@ impl Job {
     }
 
     fn switch(&mut self, tool: Tool) {
+        self.clear_passwords();
         self.tool = tool;
         self.inputs.retain(|input| tool.accepts(Path::new(input)));
         if !tool.multiple() {
             self.inputs.truncate(1);
+        }
+        if tool == Tool::Compare {
+            self.inputs.truncate(2);
         }
         self.pages.clear();
         self.refresh_output();
@@ -251,6 +354,10 @@ impl Job {
         ensure!(
             self.tool.multiple() || files.len() == 1,
             "Choose one file at a time for this tool."
+        );
+        ensure!(
+            self.tool != Tool::Compare || self.inputs.len() + files.len() <= 2,
+            "Choose exactly two PDFs. Remove one to choose a different file."
         );
         // Validate the whole drop before changing the current selection.
         let mut selected = Vec::with_capacity(files.len());
@@ -269,6 +376,7 @@ impl Job {
         if !self.tool.multiple() {
             self.inputs.clear();
             self.pages.clear();
+            self.clear_passwords();
         }
         let fresh = self.inputs.is_empty();
         self.inputs.append(&mut selected);
@@ -278,11 +386,20 @@ impl Job {
         Ok(())
     }
 
-    fn args(&self) -> Result<Vec<String>> {
+    fn clear_passwords(&mut self) {
+        drop(Secret::take(&mut self.password));
+        drop(Secret::take(&mut self.owner_password));
+    }
+
+    fn validate_paths(&self) -> Result<()> {
         ensure!(!self.inputs.is_empty(), "Choose an input file.");
         ensure!(
             self.tool != Tool::Merge || self.inputs.len() >= 2,
             "Choose at least two PDFs to merge."
+        );
+        ensure!(
+            self.tool != Tool::Compare || self.inputs.len() == 2,
+            "Choose two PDFs to compare."
         );
         ensure!(!self.output.trim().is_empty(), "Choose a destination.");
         if self.tool != Tool::Jpg {
@@ -294,7 +411,17 @@ impl Job {
                 "Choose a filename ending in .{ext}."
             );
         }
+        Ok(())
+    }
+
+    fn args(&self) -> Result<Vec<String>> {
+        self.validate_paths()?;
         let mut args = vec![self.tool.details().1.to_owned()];
+        if self.tool == Tool::Compare {
+            args.extend_from_slice(&self.inputs);
+            args.push(self.output.clone());
+            return Ok(args);
+        }
         if self.tool.multiple() {
             args.push(self.output.clone());
             args.extend_from_slice(&self.inputs);
@@ -304,10 +431,71 @@ impl Job {
         args.push(self.output.clone());
         match self.tool {
             Tool::Jpg => args.push(self.dpi.to_string()),
-            Tool::Rotate => {
-                args.push(self.degrees.to_string());
-                if !self.pages.trim().is_empty() {
-                    args.push(self.pages.clone());
+            Tool::Rotate => args.push(self.degrees.to_string()),
+            Tool::Crop => {
+                ensure!(
+                    self.margins
+                        .iter()
+                        .all(|value| value.is_finite() && *value >= 0.0),
+                    "Use finite, nonnegative crop margins."
+                );
+                ensure!(
+                    self.margins.iter().any(|value| *value > 0.0),
+                    "Enter a margin for at least one edge."
+                );
+                args.extend(self.margins.map(|value| value.to_string()));
+            }
+            Tool::Number => {
+                ensure!(
+                    self.first_number > 0,
+                    "The starting number must be at least 1."
+                );
+                args.push(self.first_number.to_string());
+            }
+            Tool::Watermark => {
+                let text = self.watermark.trim();
+                ensure!(!text.is_empty(), "Enter the watermark text.");
+                ensure!(
+                    text.chars().count() <= 120,
+                    "Use 120 characters or fewer for the watermark."
+                );
+                args.push(text.to_owned());
+            }
+            Tool::Replace => {
+                ensure!(!self.find_text.is_empty(), "Enter the text to find.");
+                ensure!(
+                    [&self.find_text, &self.replace_with]
+                        .into_iter()
+                        .all(|field| field.len() <= 256
+                            && field.bytes().all(|c| (b' '..=b'~').contains(&c))),
+                    "Use up to 256 printable ASCII characters in each field."
+                );
+                args.push(self.find_text.clone());
+                args.push(self.replace_with.clone());
+            }
+            Tool::Redact => {
+                ensure!(
+                    self.redaction
+                        .iter()
+                        .all(|value| value.is_finite() && *value >= 0.0)
+                        && self.redaction[2] > 0.0
+                        && self.redaction[3] > 0.0,
+                    "Set a nonnegative position and positive redaction width and height."
+                );
+                args.extend(self.redaction.map(|value| value.to_string()));
+                args.push(self.redact_dpi.to_string());
+            }
+            Tool::Protect | Tool::Unlock => bail!("Use the private password fields."),
+            Tool::Signature => {
+                let name = self.signature.trim();
+                ensure!(!name.is_empty(), "Enter the name to stamp.");
+                ensure!(
+                    name.chars().count() <= 64,
+                    "Use 64 characters or fewer for the signature."
+                );
+                args.push(name.to_owned());
+                if self.pages.trim().is_empty() {
+                    args.push("1".into());
                 }
             }
             Tool::Select => {
@@ -315,12 +503,22 @@ impl Job {
                     !self.pages.trim().is_empty(),
                     "List the pages to keep, for example 3,1,2."
                 );
-                args.push(self.pages.clone());
             }
             _ => {}
         }
+        if self.tool.has_page_selection() && !self.pages.trim().is_empty() {
+            args.push(self.pages.clone());
+        }
         Ok(args)
     }
+}
+
+#[derive(Default)]
+enum ToolRail {
+    #[default]
+    FollowTool,
+    Open(usize),
+    Closed,
 }
 
 #[derive(Default)]
@@ -329,6 +527,7 @@ struct Clerk {
     worker: Option<Receiver<Result<()>>>,
     status: Option<Result<()>>,
     close_when_done: bool,
+    tool_rail: ToolRail,
 }
 
 impl Clerk {
@@ -386,13 +585,51 @@ impl Clerk {
     }
 
     fn start(&mut self, ctx: &egui::Context) -> Result<()> {
-        let args = self.job.args()?;
+        let run: Box<dyn FnOnce() -> Result<()> + Send> = match self.job.tool {
+            tool @ (Tool::Protect | Tool::Unlock) => {
+                self.job.validate_paths()?;
+                ensure!(
+                    !self.job.password.is_empty(),
+                    "Enter the document password."
+                );
+                if tool == Tool::Protect {
+                    ensure!(
+                        !self.job.owner_password.is_empty(),
+                        "Enter the owner password."
+                    );
+                    ensure!(
+                        self.job.password != self.job.owner_password,
+                        "Choose a different owner password."
+                    );
+                }
+                let input = PathBuf::from(&self.job.inputs[0]);
+                let output = PathBuf::from(&self.job.output);
+                let password = Secret::take(&mut self.job.password);
+                let owner = Secret::take(&mut self.job.owner_password);
+                Box::new(move || {
+                    if tool == Tool::Protect {
+                        the_clerk::security::protect(
+                            &input,
+                            &output,
+                            password.value(),
+                            owner.value(),
+                        )
+                    } else {
+                        the_clerk::security::unlock(&input, &output, password.value())
+                    }
+                })
+            }
+            _ => {
+                let args = self.job.args()?;
+                Box::new(move || the_clerk::run(&args))
+            }
+        };
         let (tx, rx) = mpsc::channel();
         let wake = ctx.clone();
         std::thread::Builder::new()
             .name("clerk-job".into())
             .spawn(move || {
-                let _ = tx.send(the_clerk::run(&args));
+                let _ = tx.send(run());
                 wake.request_repaint();
             })
             .context("Could not start the file operation")?;
@@ -447,15 +684,41 @@ impl Clerk {
         ui.visuals_mut().widgets.inactive.weak_bg_fill = Color32::WHITE;
         ui.visuals_mut().widgets.hovered.weak_bg_fill = CANVAS;
         ui.visuals_mut().widgets.active.weak_bg_fill = MINT;
-        for &(heading, tools) in GROUPS {
-            ui.add_space(14.0);
-            ui.label(RichText::new(heading).size(12.0).strong().color(MUTED));
+        for (index, &(heading, tools)) in GROUPS.iter().enumerate() {
+            ui.add_space(10.0);
+            let current = tools.contains(&self.job.tool);
+            let mut expanded = match self.tool_rail {
+                ToolRail::FollowTool => current,
+                ToolRail::Open(group) => group == index,
+                ToolRail::Closed => false,
+            };
+            let group = Button::new(
+                RichText::new(heading)
+                    .size(12.0)
+                    .strong()
+                    .color(if current { ACCENT } else { MUTED }),
+            )
+            .stroke(Stroke::NONE)
+            .corner_radius(6)
+            .min_size(vec2(ui.available_width(), 30.0))
+            .shortcut_text(if expanded { "−" } else { "+" });
+            if ui.add(group).clicked() {
+                expanded = !expanded;
+                self.tool_rail = if expanded {
+                    ToolRail::Open(index)
+                } else {
+                    ToolRail::Closed
+                };
+            }
+            if !expanded {
+                continue;
+            }
             ui.add_space(3.0);
             for &tool in tools {
                 let active = tool == self.job.tool;
                 let ink = if active { ACCENT } else { INK };
                 let mut button = Button::new(RichText::new(tool.details().0).size(14.0).color(ink))
-                    .min_size(vec2(ui.available_width(), 33.0))
+                    .min_size(vec2(ui.available_width(), 29.0))
                     .corner_radius(6)
                     .stroke(Stroke::NONE);
                 if active {
@@ -472,6 +735,7 @@ impl Clerk {
                 }
                 if response.clicked() && !active {
                     self.job.switch(tool);
+                    self.tool_rail = ToolRail::FollowTool;
                     self.status = None;
                 }
             }
@@ -557,11 +821,16 @@ impl Clerk {
                 for (index, file) in self.job.inputs.iter().enumerate() {
                     ui.horizontal(|ui| {
                         if tool.multiple() {
-                            ui.label(
-                                RichText::new(format!("{:02}", index + 1))
-                                    .color(MUTED)
-                                    .monospace(),
-                            );
+                            let prefix = if tool == Tool::Compare {
+                                if index == 0 {
+                                    "Before".to_owned()
+                                } else {
+                                    "After ".to_owned()
+                                }
+                            } else {
+                                format!("{:02}", index + 1)
+                            };
+                            ui.label(RichText::new(prefix).color(MUTED).monospace());
                         }
                         let name = Path::new(file)
                             .file_name()
@@ -601,6 +870,7 @@ impl Clerk {
             if self.job.inputs.is_empty() {
                 self.job.output.clear();
                 self.job.pages.clear();
+                self.job.clear_passwords();
             }
             self.status = None;
         } else if let Some((a, b)) = swap {
@@ -637,12 +907,201 @@ impl Clerk {
                 }
             });
         }
-        if matches!(job.tool, Tool::Select | Tool::Rotate) {
-            ui.add_space(8.0);
-            let hint = if job.tool == Tool::Rotate {
-                "Leave blank for all pages"
+        if job.tool == Tool::Crop {
+            ui.add_space(12.0);
+            ui.label("Trim from each edge");
+            ui.columns(4, |columns| {
+                for ((ui, name), margin) in columns
+                    .iter_mut()
+                    .zip(["Top", "Right", "Bottom", "Left"])
+                    .zip(&mut job.margins)
+                {
+                    ui.label(RichText::new(name).small().color(MUTED));
+                    if ui
+                        .add(
+                            egui::DragValue::new(margin)
+                                .range(0.0..=f64::MAX)
+                                .speed(0.25)
+                                .max_decimals(2)
+                                .suffix(" pt"),
+                        )
+                        .changed()
+                    {
+                        self.status = None;
+                    }
+                }
+            });
+            ui.label(
+                RichText::new("72 points = 1 inch. Leave an edge at 0 to keep it.")
+                    .small()
+                    .color(MUTED),
+            );
+        }
+        if job.tool == Tool::Number {
+            ui.add_space(12.0);
+            ui.horizontal(|ui| {
+                ui.label("Start numbering at");
+                if ui
+                    .add(
+                        egui::DragValue::new(&mut job.first_number)
+                            .range(1..=u32::MAX)
+                            .speed(1.0),
+                    )
+                    .changed()
+                {
+                    self.status = None;
+                }
+            });
+            ui.label(
+                RichText::new(
+                    "Numbers follow the listed page order, or document order if left blank.",
+                )
+                .small()
+                .color(MUTED),
+            );
+        }
+        if job.tool == Tool::Watermark {
+            ui.add_space(12.0);
+            ui.label("Watermark text");
+            if ui
+                .add(
+                    TextEdit::singleline(&mut job.watermark)
+                        .hint_text("e.g. DRAFT")
+                        .desired_width(f32::INFINITY)
+                        .margin(8),
+                )
+                .changed()
+            {
+                self.status = None;
+            }
+            ui.label(
+                RichText::new("Use up to 120 printable Western European characters.")
+                    .small()
+                    .color(MUTED),
+            );
+        }
+        if job.tool == Tool::Replace {
+            ui.add_space(12.0);
+            for (label, hint, field) in [
+                ("Find", "Exact text to find", &mut job.find_text),
+                (
+                    "Replace with",
+                    "Leave blank to remove matches",
+                    &mut job.replace_with,
+                ),
+            ] {
+                ui.label(label);
+                if ui
+                    .add(
+                        TextEdit::singleline(field)
+                            .hint_text(hint)
+                            .desired_width(f32::INFINITY)
+                            .margin(8),
+                    )
+                    .changed()
+                {
+                    self.status = None;
+                }
+            }
+            ui.label(
+                RichText::new(
+                    "Exact, case-sensitive matches. Use printable ASCII. This is not redaction.",
+                )
+                .small()
+                .color(MUTED),
+            );
+        }
+        if job.tool == Tool::Redact {
+            ui.add_space(12.0);
+            ui.label("Rectangle from the visible page's top-left corner");
+            ui.columns(4, |columns| {
+                for ((ui, name), measure) in columns
+                    .iter_mut()
+                    .zip(["Left", "Top", "Width", "Height"])
+                    .zip(&mut job.redaction)
+                {
+                    ui.label(RichText::new(name).small().color(MUTED));
+                    if ui
+                        .add(
+                            egui::DragValue::new(measure)
+                                .range(0.0..=f64::MAX)
+                                .speed(0.25)
+                                .max_decimals(2)
+                                .suffix(" pt"),
+                        )
+                        .changed()
+                    {
+                        self.status = None;
+                    }
+                }
+            });
+            ui.label(
+                RichText::new(
+                    "72 points = 1 inch. Requires Poppler. The original remains unchanged.",
+                )
+                .small()
+                .color(MUTED),
+            );
+            ui.horizontal(|ui| {
+                ui.label("Render resolution");
+                if ui
+                    .add(
+                        egui::DragValue::new(&mut job.redact_dpi)
+                            .range(72..=300)
+                            .suffix(" DPI"),
+                    )
+                    .changed()
+                {
+                    self.status = None;
+                }
+            });
+        }
+        if matches!(job.tool, Tool::Protect | Tool::Unlock) {
+            ui.add_space(12.0);
+            let label = if job.tool == Tool::Protect {
+                "Password to open the PDF"
             } else {
+                "Current PDF password"
+            };
+            if masked_password(ui, label, &mut job.password) {
+                self.status = None;
+            }
+            if job.tool == Tool::Protect {
+                if masked_password(ui, "Owner password", &mut job.owner_password) {
+                    self.status = None;
+                }
+                ui.label(RichText::new("Use a different owner password to control the document's security settings.")
+                    .small().color(MUTED));
+            }
+        }
+        if job.tool == Tool::Signature {
+            ui.add_space(12.0);
+            ui.label("Name to place on the PDF");
+            if ui
+                .add(
+                    TextEdit::singleline(&mut job.signature)
+                        .hint_text("Type a name")
+                        .desired_width(f32::INFINITY)
+                        .margin(8),
+                )
+                .changed()
+            {
+                self.status = None;
+            }
+            ui.label(
+                RichText::new("Use up to 64 printable Western European characters.")
+                    .small()
+                    .color(MUTED),
+            );
+        }
+        if job.tool.has_page_selection() {
+            ui.add_space(8.0);
+            let hint = if job.tool == Tool::Select {
                 "In the order to keep, e.g. 3,1,2"
+            } else if job.tool == Tool::Signature {
+                "Page 1 if left blank"
+            } else {
+                "All pages if left blank"
             };
             ui.label("Pages");
             if ui
@@ -657,7 +1116,7 @@ impl Clerk {
                 self.status = None;
             }
             ui.label(
-                RichText::new("List each page once, starting at 1. Separate numbers with commas.")
+                RichText::new("Use comma-separated page numbers, e.g. 1,3,7.")
                     .small()
                     .color(MUTED),
             );
@@ -679,12 +1138,18 @@ impl Clerk {
                 ui.horizontal(|ui| {
                     let multiple = self.job.tool.multiple();
                     let source = if multiple {
-                        format!("Source files ({})", self.job.inputs.len())
+                        if self.job.tool == Tool::Compare {
+                            format!("PDF versions ({}/2)", self.job.inputs.len())
+                        } else {
+                            format!("Source files ({})", self.job.inputs.len())
+                        }
                     } else {
                         "Source file".into()
                     };
                     ui.label(RichText::new(source).strong().size(16.0).color(INK));
-                    if !self.job.inputs.is_empty() {
+                    if !self.job.inputs.is_empty()
+                        && !(self.job.tool == Tool::Compare && self.job.inputs.len() == 2)
+                    {
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             let label = if multiple {
                                 "Add files"
@@ -761,6 +1226,15 @@ impl Clerk {
             Tool::Optimize => "Optimize PDF",
             Tool::Merge => "Merge PDFs",
             Tool::Select | Tool::Rotate => "Save new PDF",
+            Tool::Crop => "Apply crop",
+            Tool::Number => "Add numbers",
+            Tool::Watermark => "Apply watermark",
+            Tool::Replace => "Replace text",
+            Tool::Compare => "Save report",
+            Tool::Redact => "Redact copy",
+            Tool::Protect => "Protect copy",
+            Tool::Unlock => "Unlock copy",
+            Tool::Signature => "Stamp signature",
             Tool::FromJpg | Tool::FromOffice | Tool::FromHtml => "Create PDF",
             Tool::Jpg => "Export JPGs",
             Tool::Word => "Export DOCX",
@@ -774,6 +1248,26 @@ impl Clerk {
             Some("Add another PDF to merge.")
         } else if job.tool == Tool::Select && job.pages.trim().is_empty() {
             Some("List the pages to keep.")
+        } else if job.tool == Tool::Crop && job.margins.iter().all(|margin| *margin == 0.0) {
+            Some("Set a margin for at least one edge.")
+        } else if job.tool == Tool::Watermark && job.watermark.trim().is_empty() {
+            Some("Enter the watermark text.")
+        } else if job.tool == Tool::Watermark && job.watermark.trim().chars().count() > 120 {
+            Some("Keep the watermark to 120 characters.")
+        } else if job.tool == Tool::Replace && job.find_text.is_empty() {
+            Some("Enter the text to find.")
+        } else if job.tool == Tool::Compare && job.inputs.len() != 2 {
+            Some("Add both versions of the PDF.")
+        } else if job.tool == Tool::Redact && (job.redaction[2] <= 0.0 || job.redaction[3] <= 0.0) {
+            Some("Set the width and height of the area to redact.")
+        } else if matches!(job.tool, Tool::Protect | Tool::Unlock) && job.password.is_empty() {
+            Some("Enter the document password.")
+        } else if job.tool == Tool::Protect && job.owner_password.is_empty() {
+            Some("Enter the owner password.")
+        } else if job.tool == Tool::Signature && job.signature.trim().is_empty() {
+            Some("Enter the name to stamp.")
+        } else if job.tool == Tool::Signature && job.signature.trim().chars().count() > 64 {
+            Some("Keep the name to 64 characters.")
         } else if job.output.trim().is_empty() {
             Some("Choose a destination.")
         } else {
@@ -853,9 +1347,12 @@ impl Clerk {
                     .inner_margin(egui::Margin::symmetric(16, 22)),
             )
             .show(ctx, |ui| {
-                ScrollArea::vertical().id_salt("navigation").show(ui, |ui| {
-                    ui.add_enabled_ui(idle, |ui| self.navigation(ui));
-                });
+                ScrollArea::vertical()
+                    .id_salt("navigation")
+                    .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible)
+                    .show(ui, |ui| {
+                        ui.add_enabled_ui(idle, |ui| self.navigation(ui));
+                    });
             });
         egui::TopBottomPanel::bottom("actions")
             .min_height(68.0)
@@ -886,6 +1383,18 @@ fn open_shortcut() -> &'static str {
     } else {
         "Ctrl+O"
     }
+}
+
+fn masked_password(ui: &mut Ui, label: &str, value: &mut String) -> bool {
+    ui.label(label);
+    let mut output = TextEdit::singleline(value)
+        .password(true)
+        .desired_width(f32::INFINITY)
+        .margin(8)
+        .show(ui);
+    // Never keep an undo history of plaintext entered in a password box.
+    output.state.clear_undoer();
+    output.response.changed()
 }
 
 fn primary(ui: &mut Ui, label: &str, enabled: bool) -> egui::Response {
@@ -972,6 +1481,213 @@ fn main() -> eframe::Result {
 mod tests {
     use super::*;
     use egui::{Event, Modifiers, RawInput};
+
+    #[test]
+    fn advanced_tool_settings_match_the_cli() {
+        let mut job = Job::default();
+        job.add(vec!["Source.pdf".into()]).unwrap();
+        job.switch(Tool::Crop);
+        assert!(job.args().is_err());
+        job.margins = [12.5, 24.0, 0.0, 7.0];
+        job.pages = "1,3".into();
+        assert_eq!(
+            job.args().unwrap(),
+            [
+                "crop",
+                "Source.pdf",
+                "Source-cropped.pdf",
+                "12.5",
+                "24",
+                "0",
+                "7",
+                "1,3"
+            ]
+        );
+        job.switch(Tool::Number);
+        job.first_number = 17;
+        assert_eq!(
+            job.args().unwrap(),
+            ["number-pages", "Source.pdf", "Source-numbered.pdf", "17"]
+        );
+        job.switch(Tool::Watermark);
+        job.watermark = "Draft & review".into();
+        assert_eq!(
+            job.args().unwrap(),
+            [
+                "watermark",
+                "Source.pdf",
+                "Source-watermarked.pdf",
+                "Draft & review"
+            ]
+        );
+        job.switch(Tool::Replace);
+        job.find_text = " literal  text ".into();
+        job.pages = "2".into();
+        assert_eq!(
+            job.args().unwrap(),
+            [
+                "replace-text",
+                "Source.pdf",
+                "Source-edited.pdf",
+                " literal  text ",
+                "",
+                "2"
+            ]
+        );
+        assert!(job.args().is_ok());
+        job.find_text = "☀".into();
+        assert!(job.args().is_err());
+        job.switch(Tool::Compare);
+        assert!(job.args().is_err());
+        job.add(vec!["Revision.pdf".into()]).unwrap();
+        assert_eq!(
+            job.args().unwrap(),
+            [
+                "compare",
+                "Source.pdf",
+                "Revision.pdf",
+                "Source-comparison.html"
+            ]
+        );
+        assert!(job.add(vec!["Extra.pdf".into()]).is_err());
+        job.switch(Tool::Redact);
+        job.redaction = [10.0, 20.0, 30.0, 40.0];
+        assert_eq!(
+            job.args().unwrap(),
+            [
+                "redact",
+                "Source.pdf",
+                "Source-redacted.pdf",
+                "10",
+                "20",
+                "30",
+                "40",
+                "144"
+            ]
+        );
+        job.switch(Tool::Signature);
+        job.signature = "Test Person".into();
+        assert_eq!(
+            job.args().unwrap(),
+            [
+                "stamp-signature",
+                "Source.pdf",
+                "Source-signature.pdf",
+                "Test Person",
+                "1"
+            ]
+        );
+        job.pages = "2,3".into();
+        assert_eq!(job.args().unwrap().last().unwrap(), "2,3");
+    }
+
+    #[test]
+    fn passwords_are_never_cli_arguments_or_plaintext_labels() {
+        let mut app = Clerk::default();
+        app.job.switch(Tool::Protect);
+        app.job.add(vec!["Source.pdf".into()]).unwrap();
+        app.job.password = "test-open-password-a".into();
+        app.job.owner_password = "test-owner-password-b".into();
+        assert!(app.job.args().is_err());
+        let ctx = egui::Context::default();
+        configure(&ctx);
+        let output = ctx.run(
+            RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    vec2(900.0, 660.0),
+                )),
+                ..Default::default()
+            },
+            |ctx| app.show(ctx),
+        );
+        for shape in output.shapes {
+            if let egui::Shape::Text(text) = &shape.shape {
+                assert!(!text.galley.text().contains("test-open-password-a"));
+                assert!(!text.galley.text().contains("test-owner-password-b"));
+            }
+        }
+        app.job.switch(Tool::Unlock);
+        assert!(app.job.password.is_empty() && app.job.owner_password.is_empty());
+    }
+
+    #[test]
+    fn desktop_protects_and_unlocks_via_private_worker() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let html = dir.path().join("test.html");
+        let source = dir.path().join("test.pdf");
+        std::fs::write(&html, "<p>Security round trip</p>")?;
+        the_clerk::html::html_to_pdf(&html, &source)?;
+        let original = std::fs::read(&source)?;
+        let mut app = Clerk::default();
+        let ctx = egui::Context::default();
+        app.job.switch(Tool::Protect);
+        app.job.add(vec![source.clone()])?;
+        app.job.password = "test-open-password-a".into();
+        app.job.owner_password = "test-owner-password-b".into();
+        app.start(&ctx)?;
+        assert!(app.job.password.is_empty() && app.job.owner_password.is_empty());
+        app.worker
+            .take()
+            .context("worker was not queued")?
+            .recv_timeout(Duration::from_secs(15))??;
+        let locked = dir.path().join("test-protected.pdf");
+        assert!(lopdf_sec::Document::load(&locked)?.is_encrypted());
+        app.job.switch(Tool::Unlock);
+        app.job.add(vec![locked])?;
+        app.job.password = "test-owner-password-b".into();
+        app.start(&ctx)?;
+        assert!(app.job.password.is_empty());
+        app.worker
+            .take()
+            .context("worker was not queued")?
+            .recv_timeout(Duration::from_secs(15))??;
+        let unlocked = lopdf_sec::Document::load(dir.path().join("test-protected-unlocked.pdf"))?;
+        assert!(!unlocked.is_encrypted());
+        assert_eq!(unlocked.get_pages().len(), 1);
+        assert_eq!(std::fs::read(source)?, original);
+        Ok(())
+    }
+
+    #[test]
+    fn desktop_finds_and_replaces_real_pdf_text() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let html = dir.path().join("text.html");
+        let source = dir.path().join("text.pdf");
+        std::fs::write(&html, "<p>First DRAFT page.</p>")?;
+        the_clerk::html::html_to_pdf(&html, &source)?;
+        let original = std::fs::read(&source)?;
+        let ctx = egui::Context::default();
+        configure(&ctx);
+        let mut app = Clerk::default();
+        let layout = ctx.run(
+            RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    vec2(900.0, 660.0),
+                )),
+                ..Default::default()
+            },
+            |ctx| app.show(ctx),
+        );
+        let _ = ctx.run(click(&layout, "Find & replace"), |ctx| app.show(ctx));
+        assert!(app.job.tool == Tool::Replace);
+        app.add_files(vec![source.clone()]);
+        app.job.find_text = "DRAFT".into();
+        app.job.replace_with = "FINAL".into();
+        let layout = ctx.run(RawInput::default(), |ctx| app.show(ctx));
+        let _ = ctx.run(click(&layout, "Replace text"), |ctx| app.show(ctx));
+        let receiver = app.worker.take().context("button did not start a job")?;
+        receiver.recv_timeout(Duration::from_secs(15))??;
+        let modified =
+            lopdf::Document::load(dir.path().join("text-edited.pdf"))?.extract_text(&[1])?;
+        assert!(
+            modified.contains("First FINAL page.") && !modified.contains("DRAFT"),
+            "{modified:?}"
+        );
+        assert_eq!(std::fs::read(&source)?, original);
+        Ok(())
+    }
 
     #[test]
     fn window_icon_has_transparent_corners_and_an_open_letter_c() {
@@ -1113,7 +1829,9 @@ mod tests {
         );
         assert_eq!(ctx.theme(), egui::Theme::Light);
         assert!(!ctx.style().visuals.dark_mode);
-        let _ = ctx.run(click(&first, "JPG to PDF"), |ctx| app.show(ctx));
+        let _ = ctx.run(click(&first, "CREATE PDF"), |ctx| app.show(ctx));
+        let creation = ctx.run(RawInput::default(), |ctx| app.show(ctx));
+        let _ = ctx.run(click(&creation, "JPG to PDF"), |ctx| app.show(ctx));
         assert!(app.job.tool == Tool::FromJpg);
         let selected = ctx.run(
             RawInput {

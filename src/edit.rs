@@ -46,7 +46,7 @@ pub fn rotate(input: &Path, output: &Path, degrees: i32, pages: &[u32]) -> Resul
     save(doc, output, all.len())
 }
 
-fn open(path: &Path) -> Result<(Document, Vec<ObjectId>)> {
+pub(crate) fn open(path: &Path) -> Result<(Document, Vec<ObjectId>)> {
     let mut doc =
         Document::load(path).with_context(|| format!("Cannot read {}", path.display()))?;
     ensure!(
@@ -82,7 +82,7 @@ fn open(path: &Path) -> Result<(Document, Vec<ObjectId>)> {
     Ok((doc, ids))
 }
 
-fn selection(all: &[ObjectId], pages: &[u32]) -> Result<Vec<ObjectId>> {
+pub(crate) fn selection(all: &[ObjectId], pages: &[u32]) -> Result<Vec<ObjectId>> {
     if pages.is_empty() {
         return Ok(all.to_vec());
     }
@@ -102,7 +102,11 @@ fn selection(all: &[ObjectId], pages: &[u32]) -> Result<Vec<ObjectId>> {
 }
 
 /// Look up attributes on the closest ancestor before replacing /Parent.
-fn inherited<'a>(doc: &'a Document, mut id: ObjectId, key: &[u8]) -> Result<Option<&'a Object>> {
+pub(crate) fn inherited<'a>(
+    doc: &'a Document,
+    mut id: ObjectId,
+    key: &[u8],
+) -> Result<Option<&'a Object>> {
     for _ in 0..=256 {
         let node = doc.get_dictionary(id)?;
         if let Ok(value) = node.get(key) {
@@ -246,7 +250,7 @@ impl<'a> Importer<'a> {
     }
 }
 
-fn save(mut doc: Document, output: &Path, expected: usize) -> Result<()> {
+pub(crate) fn save(mut doc: Document, output: &Path, expected: usize) -> Result<()> {
     ensure!(
         !output.try_exists()?,
         "Output already exists: {}",

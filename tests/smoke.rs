@@ -168,3 +168,191 @@ fn competing_cli_writers_leave_one_pdf_and_no_temporary_files() {
     assert_eq!(pages(&output), 2);
     assert_eq!(fs::read_dir(folder.path()).unwrap().count(), 2);
 }
+
+#[test]
+fn edits_existing_searchable_text_and_preserves_unselected_pages() {
+    let folder = tempfile::tempdir().unwrap();
+    let input = folder.path().join("before.pdf");
+    let output = folder.path().join("after.pdf");
+    fixture(&input);
+    clerk(&[
+        "replace-text",
+        input.to_str().unwrap(),
+        output.to_str().unwrap(),
+        "First page",
+        "Front page",
+        "1",
+    ]);
+    let original = Document::load(&input)
+        .unwrap()
+        .extract_text(&[1, 2])
+        .unwrap();
+    let updated = Document::load(&output)
+        .unwrap()
+        .extract_text(&[1, 2])
+        .unwrap();
+    assert!(original.contains("First page"));
+    assert!(updated.contains("Front page"));
+    assert!(updated.contains("Second page"));
+    assert!(!updated.contains("First page"));
+}
+
+#[test]
+fn crops_numbers_and_watermarks_separate_copies() {
+    let folder = tempfile::tempdir().unwrap();
+    let input = folder.path().join("source.pdf");
+    let cropped = folder.path().join("cropped.pdf");
+    let numbered = folder.path().join("numbered.pdf");
+    let marked = folder.path().join("marked.pdf");
+    fixture(&input);
+    clerk(&[
+        "crop",
+        input.to_str().unwrap(),
+        cropped.to_str().unwrap(),
+        "5",
+        "8",
+        "7",
+        "6",
+        "1",
+    ]);
+    clerk(&[
+        "number-pages",
+        cropped.to_str().unwrap(),
+        numbered.to_str().unwrap(),
+        "12",
+    ]);
+    clerk(&[
+        "watermark",
+        numbered.to_str().unwrap(),
+        marked.to_str().unwrap(),
+        "DRAFT",
+    ]);
+    let pdf = Document::load(marked).unwrap();
+    let text = pdf.extract_text(&[1, 2]).unwrap();
+    assert!(text.contains("First page"));
+    assert!(text.contains("DRAFT"));
+    assert!(text.contains("12"));
+    assert!(text.contains("13"));
+    assert_eq!(pages(&input), 2);
+}
+
+#[test]
+fn visual_compare_and_flattened_redaction_from_cli() {
+    for binary in ["pdftoppm", "pdfinfo"] {
+        if Command::new(binary).arg("-v").output().is_err() {
+            return;
+        }
+    }
+    let folder = tempfile::tempdir().unwrap();
+    let input = folder.path().join("source.pdf");
+    let redacted = folder.path().join("redacted.pdf");
+    let report = folder.path().join("report.html");
+    fixture(&input);
+    clerk(&[
+        "redact",
+        input.to_str().unwrap(),
+        redacted.to_str().unwrap(),
+        "15",
+        "25",
+        "110",
+        "45",
+        "144",
+        "1",
+    ]);
+    assert_eq!(pages(&redacted), 2);
+    let pdf = Document::load(&redacted).unwrap();
+    // Text cannot be retrieved from either page of the new, image-only file.
+    let text = pdf.extract_text(&[1, 2]).unwrap_or_default();
+    assert!(!text.contains("First page") && !text.contains("Second page"));
+    clerk(&[
+        "compare",
+        input.to_str().unwrap(),
+        redacted.to_str().unwrap(),
+        report.to_str().unwrap(),
+    ]);
+    let html = fs::read_to_string(report).unwrap();
+    assert!(html.to_ascii_lowercase().contains("<html"));
+}
+
+#[test]
+fn protects_and_unlocks_pdf_without_command_line_passwords() {
+    use std::io::Write;
+    use std::process::Stdio;
+    let folder = tempfile::tempdir().unwrap();
+    let input = folder.path().join("source.pdf");
+    let protected = folder.path().join("protected.pdf");
+    let unlocked = folder.path().join("unlocked.pdf");
+    fixture(&input);
+    let via_stdin = |args: &[&str], secret: &[u8]| {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_the-clerk"))
+            .args(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child.stdin.take().unwrap().write_all(secret).unwrap();
+        child.wait_with_output().unwrap()
+    };
+    let protective = via_stdin(
+        &[
+            "protect",
+            input.to_str().unwrap(),
+            protected.to_str().unwrap(),
+        ],
+        b"sample-test-pass\nsample-owner-pass\n",
+    );
+    assert!(
+        protective.status.success(),
+        "{}",
+        String::from_utf8_lossy(&protective.stderr)
+    );
+    let rejected = via_stdin(
+        &[
+            "unlock",
+            protected.to_str().unwrap(),
+            unlocked.to_str().unwrap(),
+        ],
+        b"not-the-password\n",
+    );
+    assert!(!rejected.status.success());
+    assert!(!unlocked.exists());
+    let recovery = via_stdin(
+        &[
+            "unlock",
+            protected.to_str().unwrap(),
+            unlocked.to_str().unwrap(),
+        ],
+        b"sample-test-pass\n",
+    );
+    assert!(
+        recovery.status.success(),
+        "{}",
+        String::from_utf8_lossy(&recovery.stderr)
+    );
+    assert_eq!(
+        Document::load(unlocked)
+            .unwrap()
+            .extract_text(&[1])
+            .unwrap()
+            .trim(),
+        "First page"
+    );
+}
+
+#[test]
+fn typed_signature_defaults_to_first_page() {
+    let folder = tempfile::tempdir().unwrap();
+    let input = folder.path().join("source.pdf");
+    let result = folder.path().join("signed-copy.pdf");
+    fixture(&input);
+    clerk(&[
+        "stamp-signature",
+        input.to_str().unwrap(),
+        result.to_str().unwrap(),
+        "Example Name",
+    ]);
+    let pdf = Document::load(result).unwrap();
+    assert!(pdf.extract_text(&[1]).unwrap().contains("Example Name"));
+    assert!(!pdf.extract_text(&[2]).unwrap().contains("Example Name"));
+}

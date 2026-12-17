@@ -14,7 +14,7 @@ cargo run -- --help
 cargo test
 ```
 
-## First milestone
+## Tools
 
 | Operation | Intended output |
 | --- | --- |
@@ -27,9 +27,15 @@ cargo test
 | Word, PowerPoint → PDF | Local LibreOffice conversion for unencrypted DOCX and PPTX |
 | Excel → PDF | Native XLSX conversion of displayed cell values; Excel formatting and charts are not reproduced; formulas use cached values only |
 | PDF ↔ HTML | Text-first export and import; HTML import does not render CSS or load external content |
-| Edit PDF pages | Merge, reorder, extract and rotate pages; omit pages to remove them |
+| Edit PDF pages | Merge, reorder, extract, rotate and crop pages; omit pages to remove them |
+| Page numbers / watermarks | Add visible numbering or a text watermark to selected pages |
+| Edit existing text | Find and replace printable ASCII in supported editable PDF text; no paragraph reflow |
+| Passwords | Protect an unencrypted copy and unlock an encrypted copy with the known password |
+| Permanent redaction | Black out a rectangle on selected pages and build a new image-only PDF for the whole document |
+| Sign visibly | Stamp a typed name on a new copy; not a certificate or proof of identity |
+| Compare | Local HTML report for visual differences; not a semantic or accessibility comparison |
 
-The first milestone does not edit text already embedded in a PDF, perform OCR, or provide secure redaction. Keep source documents and inspect exported files before relying on them. Edit only unsigned copies. Page selection and merging produce page-only documents, not full copies of metadata, bookmarks, attachments, or forms. Review Excel PDFs before sharing: hidden rows or columns in visible sheets can be included. Only use trusted Office inputs: LibreOffice runs in a fresh profile, not a network sandbox.
+Find & Replace changes supported text rather than drawing a cover over it. It cannot edit scans, outlined text, encrypted files, or every font and layout. Cropping, overwriting text, watermarks, and page numbers are not redaction. Redaction permanently removes pixels in the selected rectangle in a new copy and flattens every page, discarding selectable text, links, forms, and metadata. Review that output before sharing. The Clerk does not perform OCR. Keep source documents and inspect exported files before relying on them. Edit only unsigned copies. Page selection and merging produce page-only documents, not full copies of metadata, bookmarks, attachments, or forms. Review Excel PDFs before sharing: hidden rows or columns in visible sheets can be included. Only use trusted Office inputs: LibreOffice runs in a fresh profile, not a network sandbox.
 
 ## Interface
 
@@ -50,4 +56,11 @@ cargo run -- html-to-pdf original.html converted.pdf
 cargo run -- select-pages original.pdf excerpt.pdf 3,1,2
 cargo run -- rotate original.pdf rotated.pdf 90 1,2
 cargo run -- merge combined.pdf first.pdf second.pdf
+cargo run -- crop original.pdf cropped.pdf 12 12 12 12
+cargo run -- number-pages original.pdf numbered.pdf 1
+cargo run -- watermark original.pdf marked.pdf DRAFT
+cargo run -- replace-text original.pdf updated.pdf "Old title" "New title" 1
+cargo run -- stamp-signature original.pdf signed-copy.pdf "Example Name" 1
+cargo run -- compare original.pdf updated.pdf compare.html
+cargo run -- redact original.pdf redacted.pdf 30 40 110 25 144 1
 ```
