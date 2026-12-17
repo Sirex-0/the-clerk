@@ -14,16 +14,24 @@ use eframe::egui::{
 };
 use rfd::FileDialog;
 
-const INK: Color32 = Color32::from_rgb(28, 43, 49);
-const MUTED: Color32 = Color32::from_rgb(83, 104, 111);
-const ACCENT: Color32 = Color32::from_rgb(0, 104, 87);
-const MINT: Color32 = Color32::from_rgb(204, 246, 224);
-const CANVAS: Color32 = Color32::from_rgb(244, 247, 246);
-const LINE: Color32 = Color32::from_rgb(212, 222, 218);
+const INK: Color32 = Color32::from_rgb(32, 39, 53);
+const MUTED: Color32 = Color32::from_rgb(83, 96, 115);
+const ACCENT: Color32 = Color32::from_rgb(25, 61, 115);
+const FOLD: Color32 = Color32::from_rgb(139, 177, 226);
+const CREASE: Color32 = Color32::from_rgb(49, 87, 140);
+const SELECTED: Color32 = Color32::from_rgb(225, 235, 251);
+const SHEET: Color32 = Color32::from_rgb(254, 252, 246);
+const CANVAS: Color32 = Color32::from_rgb(247, 244, 235);
+const LINE: Color32 = Color32::from_rgb(217, 212, 201);
 const ERROR: Color32 = Color32::from_rgb(160, 41, 30);
-// The letterform in assets/the-clerk.svg, sampled from the same cubic curves
-// for the sidebar and the native window icon. The lower terminal opens a
-// little wider, and the rounded stroke stays readable at small icon sizes.
+// Match assets/the-clerk.svg. The top of the ink strip ends in a
+// diagonal crease, with a lighter paper fold on the far side of it.
+const FOLD_POINTS: [egui::Pos2; 3] = [
+    egui::pos2(48.77, 17.0),
+    egui::pos2(41.23, 25.0),
+    egui::pos2(51.1, 24.2),
+];
+
 fn clerk_letter() -> Vec<egui::Pos2> {
     let mut points = vec![egui::pos2(45.0, 21.0)];
     for [b, c, d] in [
@@ -51,12 +59,11 @@ fn clerk_letter() -> Vec<egui::Pos2> {
     points
 }
 
-// Supersampled native window raster, with no SVG runtime dependency.
+// Supersample the same geometry for the native window, with no SVG runtime.
 fn clerk_icon() -> egui::IconData {
     const SIZE: u32 = 64;
     let mut rgba = Vec::with_capacity((SIZE * SIZE * 4) as usize);
-    let points = clerk_letter();
-    let path: Vec<_> = points
+    let path: Vec<_> = clerk_letter()
         .windows(2)
         .map(|pair| {
             let a = pair[0];
@@ -64,10 +71,14 @@ fn clerk_icon() -> egui::IconData {
             (a, delta, delta.length_sq().recip())
         })
         .collect();
+    let [a, b, c] = FOLD_POINTS;
+    let triangle = [(a, b), (b, c), (c, a)];
+    let seam = b - a;
+    let seam_inv = seam.length_sq().recip();
     for y in 0..SIZE {
         for x in 0..SIZE {
             let mut rgb = [0u32; 3];
-            let mut count = 0;
+            let mut count = 0u32;
             for j in 0..4 {
                 for i in 0..4 {
                     let px = x as f32 + (i as f32 + 0.5) * 0.25;
@@ -78,14 +89,25 @@ fn clerk_icon() -> egui::IconData {
                         continue;
                     }
                     let p = egui::pos2(px, py);
-                    let color = if path.iter().any(|&(a, delta, inv)| {
+                    let seam_pos = (p - a).dot(seam) * seam_inv;
+                    let color = if (0.0..=1.0).contains(&seam_pos)
+                        && (p - a - seam_pos * seam).length_sq() <= 0.36
+                    {
+                        CREASE
+                    } else if triangle
+                        .into_iter()
+                        .all(|(l, r)| (r - l).x * (p - l).y <= (r - l).y * (p - l).x)
+                    {
+                        FOLD
+                    } else if path.iter().enumerate().any(|(index, &(a, delta, inv))| {
                         let rel = p - a;
-                        let t = (rel.dot(delta) * inv).clamp(0.0, 1.0);
-                        (rel - t * delta).length_sq() <= 16.0
+                        let t = rel.dot(delta) * inv;
+                        (index != 0 || t >= 0.0)
+                            && (rel - t.clamp(0.0, 1.0) * delta).length_sq() <= 30.25
                     }) {
-                        Color32::WHITE
-                    } else {
                         ACCENT
+                    } else {
+                        SHEET
                     };
                     for (sum, channel) in rgb.iter_mut().zip(color.to_array()) {
                         *sum += u32::from(channel);
@@ -127,6 +149,10 @@ enum Tool {
     Protect,
     Unlock,
     Signature,
+    ResizeImage,
+    ConvertImage,
+    CompressImage,
+    RemoveBackground,
 }
 
 const GROUPS: &[(&str, &[Tool])] = &[
@@ -161,7 +187,54 @@ const GROUPS: &[(&str, &[Tool])] = &[
             Tool::Signature,
         ],
     ),
+    (
+        "IMAGE TOOLS",
+        &[
+            Tool::ResizeImage,
+            Tool::ConvertImage,
+            Tool::CompressImage,
+            Tool::RemoveBackground,
+        ],
+    ),
 ];
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ImageFileType {
+    Jpeg,
+    Png,
+    Webp,
+    Bmp,
+}
+
+impl ImageFileType {
+    const ALL: [Self; 4] = [Self::Jpeg, Self::Png, Self::Webp, Self::Bmp];
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Jpeg => "JPEG",
+            Self::Png => "PNG",
+            Self::Webp => "WebP",
+            Self::Bmp => "BMP",
+        }
+    }
+
+    fn extension(self) -> &'static str {
+        match self {
+            Self::Jpeg => "jpg",
+            Self::Png => "png",
+            Self::Webp => "webp",
+            Self::Bmp => "bmp",
+        }
+    }
+
+    fn from_path(path: &Path) -> Option<Self> {
+        let value = path.extension()?.to_str()?;
+        Self::ALL.into_iter().find(|kind| {
+            value.eq_ignore_ascii_case(kind.extension())
+                || (*kind == Self::Jpeg && value.eq_ignore_ascii_case("jpeg"))
+        })
+    }
+}
 
 impl Tool {
     /// Name, CLI verb, guidance for the selected tool.
@@ -188,6 +261,10 @@ impl Tool {
             Self::Protect => ("Protect PDF", "protect", "Encrypt a new copy with passwords. Keep both passwords somewhere safe."),
             Self::Unlock => ("Unlock PDF", "unlock", "Save a copy without password protection. You need a valid password for the original."),
             Self::Signature => ("Typed signature", "stamp-signature", "Place a typed name at the lower right. This is not a digital signature and does not verify identity."),
+            Self::ResizeImage => ("Resize image", "resize-image", "Fit the image within a pixel size without distorting it, or stretch to exact dimensions."),
+            Self::ConvertImage => ("Convert image", "convert-image", "Save a copy in JPEG, PNG, WebP or BMP. Converting may remove metadata."),
+            Self::CompressImage => ("Compress image", "compress-image", "Set an upper limit for the file size. If the limit can't be met, no file is written."),
+            Self::RemoveBackground => ("Remove background", "remove-background", "Make a plain, edge-connected JPEG or PNG background transparent. Best for solid colors, not complex scenes."),
         }
     }
 
@@ -197,6 +274,10 @@ impl Tool {
             Self::FromOffice => ("Office document", &["docx", "pptx", "xlsx"]),
             Self::FromHtml => ("HTML file", &["html", "htm"]),
             Self::Merge | Self::Compare => ("PDF files", &["pdf"]),
+            Self::ResizeImage | Self::ConvertImage | Self::CompressImage => {
+                ("image file", &["jpg", "jpeg", "png", "webp", "bmp"])
+            }
+            Self::RemoveBackground => ("image file", &["jpg", "jpeg", "png"]),
             _ => ("PDF file", &["pdf"]),
         }
     }
@@ -237,11 +318,12 @@ impl Tool {
             Self::Slides => "pptx",
             Self::Excel => "xlsx",
             Self::Html | Self::Compare => "html",
+            Self::RemoveBackground => "png",
             _ => "pdf",
         }
     }
 
-    fn suggest(self, first: &Path) -> PathBuf {
+    fn suggest(self, first: &Path, extension: &str) -> PathBuf {
         let stem = first.file_stem().unwrap_or_default().to_string_lossy();
         let suffix = match self {
             Self::Optimize => "-optimized",
@@ -257,10 +339,14 @@ impl Tool {
             Self::Protect => "-protected",
             Self::Unlock => "-unlocked",
             Self::Signature => "-signature",
+            Self::ResizeImage => "-resized",
+            Self::ConvertImage => "-converted",
+            Self::CompressImage => "-compressed",
+            Self::RemoveBackground => "-transparent",
             Self::Jpg => return first.with_file_name(format!("{stem}-pages")),
             _ => "",
         };
-        first.with_file_name(format!("{stem}{suffix}.{}", self.output_type()))
+        first.with_file_name(format!("{stem}{suffix}.{extension}"))
     }
 }
 
@@ -281,6 +367,13 @@ struct Job {
     password: String,
     owner_password: String,
     signature: String,
+    image_type: ImageFileType,
+    pixels: [u32; 2],
+    stretch_image: bool,
+    target_kb: f64,
+    compress_resize: bool,
+    background_tolerance: u8,
+    background_color: String,
 }
 
 impl Default for Job {
@@ -302,6 +395,13 @@ impl Default for Job {
             password: String::new(),
             owner_password: String::new(),
             signature: String::new(),
+            image_type: ImageFileType::Png,
+            pixels: [1200, 1200],
+            stretch_image: false,
+            target_kb: 200.0,
+            compress_resize: false,
+            background_tolerance: the_clerk::background::DEFAULT_TOLERANCE,
+            background_color: String::new(),
         }
     }
 }
@@ -326,13 +426,36 @@ impl Drop for Secret {
 }
 
 impl Job {
+    fn output_type(&self) -> &'static str {
+        if matches!(
+            self.tool,
+            Tool::ResizeImage | Tool::ConvertImage | Tool::CompressImage
+        ) {
+            self.image_type.extension()
+        } else {
+            self.tool.output_type()
+        }
+    }
+
     fn refresh_output(&mut self) {
         self.output = self.inputs.first().map_or_else(String::new, |first| {
             self.tool
-                .suggest(Path::new(first))
+                .suggest(Path::new(first), self.output_type())
                 .to_string_lossy()
                 .into_owned()
         });
+    }
+
+    fn match_source_image_format(&mut self) {
+        if matches!(self.tool, Tool::ResizeImage | Tool::CompressImage) {
+            if let Some(kind) = self
+                .inputs
+                .first()
+                .and_then(|source| ImageFileType::from_path(Path::new(source)))
+            {
+                self.image_type = kind;
+            }
+        }
     }
 
     fn switch(&mut self, tool: Tool) {
@@ -346,6 +469,7 @@ impl Job {
             self.inputs.truncate(2);
         }
         self.pages.clear();
+        self.match_source_image_format();
         self.refresh_output();
     }
 
@@ -381,6 +505,7 @@ impl Job {
         let fresh = self.inputs.is_empty();
         self.inputs.append(&mut selected);
         if fresh && !preserve_destination {
+            self.match_source_image_format();
             self.refresh_output();
         }
         Ok(())
@@ -403,11 +528,12 @@ impl Job {
         );
         ensure!(!self.output.trim().is_empty(), "Choose a destination.");
         if self.tool != Tool::Jpg {
-            let ext = self.tool.output_type();
+            let ext = self.output_type();
             ensure!(
                 Path::new(&self.output)
                     .extension()
-                    .is_some_and(|e| e.eq_ignore_ascii_case(ext)),
+                    .is_some_and(|e| e.eq_ignore_ascii_case(ext)
+                        || (ext == "jpg" && e.eq_ignore_ascii_case("jpeg"))),
                 "Choose a filename ending in .{ext}."
             );
         }
@@ -498,6 +624,35 @@ impl Job {
                     args.push("1".into());
                 }
             }
+            Tool::ResizeImage => {
+                ensure!(
+                    self.pixels
+                        .iter()
+                        .all(|pixels| (1..=16_383).contains(pixels)),
+                    "Use a width and height from 1 to 16,383 pixels."
+                );
+                args.extend(self.pixels.map(|pixels| pixels.to_string()));
+                args.push(if self.stretch_image { "stretch" } else { "fit" }.into());
+            }
+            Tool::ConvertImage => args.push(self.output_type().into()),
+            Tool::CompressImage => {
+                ensure!(
+                    self.target_kb.is_finite() && self.target_kb >= 0.001,
+                    "Enter a maximum size of at least 0.001 KB."
+                );
+                args.push(format!("{:.3}", self.target_kb));
+                if self.compress_resize {
+                    args.push("resize".into());
+                }
+            }
+            Tool::RemoveBackground => {
+                args.push(self.background_tolerance.to_string());
+                let color = self.background_color.trim();
+                if !color.is_empty() {
+                    the_clerk::background::parse_hex_color(color)?;
+                    args.push(color.to_owned());
+                }
+            }
             Tool::Select => {
                 ensure!(
                     !self.pages.trim().is_empty(),
@@ -556,12 +711,17 @@ impl Clerk {
         let selected = if self.job.tool == Tool::Jpg {
             dialog.pick_folder()
         } else {
-            let ext = self.job.tool.output_type();
+            let ext = self.job.output_type();
             if let Some(name) = output.file_name() {
                 dialog = dialog.set_file_name(name.to_string_lossy());
             }
+            let extensions: &[&str] = if ext == "jpg" {
+                &["jpg", "jpeg"]
+            } else {
+                &[ext]
+            };
             dialog
-                .add_filter(ext.to_uppercase(), &[ext])
+                .add_filter(ext.to_uppercase(), extensions)
                 .save_file()
                 .map(|path| {
                     if path.extension().is_none() {
@@ -664,28 +824,29 @@ impl Clerk {
         ui.horizontal(|ui| {
             let (logo, _) = ui.allocate_exact_size(vec2(32.0, 32.0), egui::Sense::hover());
             let painter = ui.painter();
-            painter.rect_filled(logo, 7.5, ACCENT);
-            let path: Vec<_> = clerk_letter()
-                .into_iter()
-                .map(|p| logo.min + p.to_vec2() * 0.5)
-                .collect();
-            if let (Some(&first), Some(&last)) = (path.first(), path.last()) {
-                painter.circle_filled(first, 2.0, Color32::WHITE);
-                painter.circle_filled(last, 2.0, Color32::WHITE);
+            painter.rect_filled(logo, 7.5, SHEET);
+            let scale = |p: egui::Pos2| logo.min + p.to_vec2() * 0.5;
+            let path: Vec<_> = clerk_letter().into_iter().map(scale).collect();
+            if let Some(&last) = path.last() {
+                painter.circle_filled(last, 2.75, ACCENT);
             }
-            painter.add(egui::Shape::line(
-                path,
-                Stroke::new(4.0_f32, Color32::WHITE),
+            painter.add(egui::Shape::line(path, Stroke::new(5.5_f32, ACCENT)));
+            let fold = FOLD_POINTS.map(scale);
+            painter.add(egui::Shape::convex_polygon(
+                fold.to_vec(),
+                FOLD,
+                Stroke::NONE,
             ));
+            painter.line_segment([fold[0], fold[1]], Stroke::new(0.6_f32, CREASE));
             ui.label(RichText::new("The Clerk").size(23.0).strong().color(INK));
         });
         ui.add_space(12.0);
         ui.spacing_mut().item_spacing.y = 2.0;
-        ui.visuals_mut().widgets.inactive.weak_bg_fill = Color32::WHITE;
+        ui.visuals_mut().widgets.inactive.weak_bg_fill = SHEET;
         ui.visuals_mut().widgets.hovered.weak_bg_fill = CANVAS;
-        ui.visuals_mut().widgets.active.weak_bg_fill = MINT;
+        ui.visuals_mut().widgets.active.weak_bg_fill = SELECTED;
         for (index, &(heading, tools)) in GROUPS.iter().enumerate() {
-            ui.add_space(10.0);
+            ui.add_space(6.0);
             let current = tools.contains(&self.job.tool);
             let mut expanded = match self.tool_rail {
                 ToolRail::FollowTool => current,
@@ -700,7 +861,7 @@ impl Clerk {
             )
             .stroke(Stroke::NONE)
             .corner_radius(6)
-            .min_size(vec2(ui.available_width(), 30.0))
+            .min_size(vec2(ui.available_width(), 26.0))
             .shortcut_text(if expanded { "−" } else { "+" });
             if ui.add(group).clicked() {
                 expanded = !expanded;
@@ -722,7 +883,7 @@ impl Clerk {
                     .corner_radius(6)
                     .stroke(Stroke::NONE);
                 if active {
-                    button = button.fill(MINT);
+                    button = button.fill(SELECTED);
                 }
                 let response = ui.add(button);
                 if response.has_focus() {
@@ -747,9 +908,9 @@ impl Clerk {
         if self.job.inputs.is_empty() {
             let hovering = ui.ctx().input(|i| !i.raw.hovered_files.is_empty());
             let fill = if hovering {
-                MINT
+                SELECTED
             } else {
-                Color32::from_rgb(230, 244, 237)
+                Color32::from_rgb(238, 242, 248)
             };
             Frame::new()
                 .fill(fill)
@@ -785,7 +946,15 @@ impl Clerk {
                         } else {
                             format!(
                                 "Drop a{} {} here",
-                                if matches!(tool, Tool::FromOffice | Tool::FromHtml) {
+                                if matches!(
+                                    tool,
+                                    Tool::FromOffice
+                                        | Tool::FromHtml
+                                        | Tool::ResizeImage
+                                        | Tool::ConvertImage
+                                        | Tool::CompressImage
+                                        | Tool::RemoveBackground
+                                ) {
                                     "n"
                                 } else {
                                     ""
@@ -881,6 +1050,130 @@ impl Clerk {
 
     fn options(&mut self, ui: &mut Ui) {
         let job = &mut self.job;
+        if job.tool == Tool::ResizeImage {
+            ui.add_space(12.0);
+            ui.horizontal(|ui| {
+                for (label, pixels) in ["Width", "Height"].into_iter().zip(&mut job.pixels) {
+                    ui.label(label);
+                    if ui
+                        .add(
+                            egui::DragValue::new(pixels)
+                                .range(1..=16_383)
+                                .speed(2.0)
+                                .suffix(" px"),
+                        )
+                        .changed()
+                    {
+                        self.status = None;
+                    }
+                }
+            });
+            ui.horizontal(|ui| {
+                ui.label("Sizing");
+                if ui
+                    .selectable_value(&mut job.stretch_image, false, "Fit")
+                    .changed()
+                    | ui.selectable_value(&mut job.stretch_image, true, "Stretch")
+                        .changed()
+                {
+                    self.status = None;
+                }
+            });
+            let hint = if job.stretch_image {
+                "Stretch uses the exact width and height and may distort the image."
+            } else {
+                "Fit keeps proportions, and can enlarge a smaller image."
+            };
+            ui.label(RichText::new(hint).small().color(MUTED));
+        }
+        if job.tool == Tool::CompressImage {
+            ui.add_space(12.0);
+            ui.horizontal(|ui| {
+                ui.label("Maximum file size");
+                if ui
+                    .add(
+                        egui::DragValue::new(&mut job.target_kb)
+                            .range(0.001..=u32::MAX as f64)
+                            .speed(1.0)
+                            .max_decimals(3)
+                            .suffix(" KB"),
+                    )
+                    .changed()
+                {
+                    self.status = None;
+                }
+            });
+            if ui
+                .checkbox(&mut job.compress_resize, "Allow smaller image dimensions")
+                .changed()
+            {
+                self.status = None;
+            }
+            ui.label(
+                RichText::new("1 KB = 1,000 bytes. Quality may change; check the saved copy.")
+                    .small()
+                    .color(MUTED),
+            );
+        }
+        if matches!(
+            job.tool,
+            Tool::ResizeImage | Tool::ConvertImage | Tool::CompressImage
+        ) {
+            ui.add_space(10.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.label("Save format");
+                for kind in ImageFileType::ALL {
+                    if ui
+                        .selectable_value(&mut job.image_type, kind, kind.name())
+                        .changed()
+                    {
+                        if !job.output.is_empty() {
+                            job.output = Path::new(&job.output)
+                                .with_extension(kind.extension())
+                                .to_string_lossy()
+                                .into_owned();
+                        }
+                        self.status = None;
+                    }
+                }
+            });
+            let hint = match (job.tool, job.image_type) {
+                (_, ImageFileType::Jpeg) => Some("JPEG turns transparent areas white."),
+                (Tool::CompressImage, ImageFileType::Bmp) => {
+                    Some("BMP is uncompressed. To fit a small limit, try JPEG or WebP.")
+                }
+                _ => None,
+            };
+            if let Some(hint) = hint {
+                ui.label(RichText::new(hint).small().color(MUTED));
+            }
+        }
+        if job.tool == Tool::RemoveBackground {
+            ui.add_space(12.0);
+            ui.label("Background color");
+            if ui
+                .add(
+                    TextEdit::singleline(&mut job.background_color)
+                        .hint_text("Automatic, or enter #RRGGBB")
+                        .desired_width(f32::INFINITY)
+                        .margin(8),
+                )
+                .changed()
+            {
+                self.status = None;
+            }
+            ui.horizontal(|ui| {
+                ui.label("Tolerance");
+                if ui
+                    .add(egui::Slider::new(&mut job.background_tolerance, 0..=255))
+                    .changed()
+                {
+                    self.status = None;
+                }
+            });
+            ui.label(RichText::new("Higher tolerance removes more similar colors and may cut into the subject. Output is PNG.")
+                .small().color(MUTED));
+        }
         if job.tool == Tool::Jpg {
             ui.add_space(12.0);
             ui.horizontal(|ui| {
@@ -1129,7 +1422,7 @@ impl Clerk {
         ui.label(RichText::new(help).size(14.0).color(MUTED));
         ui.add_space(17.0);
         Frame::new()
-            .fill(Color32::WHITE)
+            .fill(SHEET)
             .stroke(Stroke::new(1.0_f32, LINE))
             .inner_margin(20)
             .corner_radius(12)
@@ -1235,6 +1528,10 @@ impl Clerk {
             Tool::Protect => "Protect copy",
             Tool::Unlock => "Unlock copy",
             Tool::Signature => "Stamp signature",
+            Tool::ResizeImage => "Resize copy",
+            Tool::ConvertImage => "Convert image",
+            Tool::CompressImage => "Compress copy",
+            Tool::RemoveBackground => "Save PNG",
             Tool::FromJpg | Tool::FromOffice | Tool::FromHtml => "Create PDF",
             Tool::Jpg => "Export JPGs",
             Tool::Word => "Export DOCX",
@@ -1343,7 +1640,7 @@ impl Clerk {
             .resizable(false)
             .frame(
                 Frame::new()
-                    .fill(Color32::WHITE)
+                    .fill(SHEET)
                     .inner_margin(egui::Margin::symmetric(16, 22)),
             )
             .show(ctx, |ui| {
@@ -1359,7 +1656,7 @@ impl Clerk {
             .resizable(false)
             .frame(
                 Frame::new()
-                    .fill(Color32::WHITE)
+                    .fill(SHEET)
                     .inner_margin(egui::Margin::symmetric(28, 14)),
             )
             .show(ctx, |ui| self.actions(ui, run_key));
@@ -1403,10 +1700,10 @@ fn primary(ui: &mut Ui, label: &str, enabled: bool) -> egui::Response {
         widgets.inactive.weak_bg_fill = if enabled {
             ACCENT
         } else {
-            Color32::from_rgb(210, 220, 218)
+            Color32::from_rgb(226, 227, 228)
         };
-        widgets.hovered.weak_bg_fill = Color32::from_rgb(0, 83, 72);
-        widgets.active.weak_bg_fill = Color32::from_rgb(0, 63, 52);
+        widgets.hovered.weak_bg_fill = Color32::from_rgb(25, 50, 88);
+        widgets.active.weak_bg_fill = Color32::from_rgb(17, 39, 69);
         let color = if enabled { Color32::WHITE } else { INK };
         let label = RichText::new(label).strong().color(color);
         ui.add_enabled_ui(enabled, |ui| {
@@ -1430,16 +1727,17 @@ fn configure(ctx: &egui::Context) {
     ctx.set_theme(egui::Theme::Light);
     let mut visuals = egui::Visuals::light();
     visuals.override_text_color = Some(INK);
-    visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, Color32::from_rgb(126, 144, 145));
-    visuals.widgets.inactive.weak_bg_fill = Color32::WHITE;
+    visuals.extreme_bg_color = SHEET;
+    visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, Color32::from_rgb(129, 140, 157));
+    visuals.widgets.inactive.weak_bg_fill = SHEET;
     visuals.widgets.inactive.corner_radius = 5.into();
-    visuals.widgets.hovered.weak_bg_fill = Color32::from_rgb(234, 244, 239);
+    visuals.widgets.hovered.weak_bg_fill = Color32::from_rgb(238, 242, 248);
     visuals.widgets.hovered.bg_stroke = Stroke::new(1.5_f32, ACCENT);
     visuals.widgets.hovered.corner_radius = 5.into();
     visuals.widgets.active.bg_stroke = Stroke::new(1.5_f32, ACCENT);
     visuals.widgets.active.corner_radius = 5.into();
     visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, LINE);
-    visuals.selection.bg_fill = MINT;
+    visuals.selection.bg_fill = SELECTED;
     visuals.selection.stroke = Stroke::new(1.0_f32, ACCENT);
     visuals.interact_cursor = Some(egui::CursorIcon::PointingHand);
     ctx.set_visuals(visuals);
@@ -1481,6 +1779,175 @@ fn main() -> eframe::Result {
 mod tests {
     use super::*;
     use egui::{Event, Modifiers, RawInput};
+
+    #[test]
+    fn image_formats_and_options_reach_the_cli() {
+        let mut job = Job::default();
+        job.switch(Tool::ResizeImage);
+        job.add(vec!["Sample Photo.JPEG".into()]).unwrap();
+        job.pixels = [640, 480];
+        assert_eq!(
+            job.args().unwrap(),
+            [
+                "resize-image",
+                "Sample Photo.JPEG",
+                "Sample Photo-resized.jpg",
+                "640",
+                "480",
+                "fit"
+            ]
+        );
+        job.stretch_image = true;
+        assert_eq!(job.args().unwrap().last().unwrap(), "stretch");
+        job.image_type = ImageFileType::Webp;
+        job.switch(Tool::ConvertImage);
+        assert_eq!(
+            job.args().unwrap(),
+            [
+                "convert-image",
+                "Sample Photo.JPEG",
+                "Sample Photo-converted.webp",
+                "webp"
+            ]
+        );
+        job.switch(Tool::CompressImage);
+        job.target_kb = 42.125;
+        job.compress_resize = true;
+        assert_eq!(
+            job.args().unwrap(),
+            [
+                "compress-image",
+                "Sample Photo.JPEG",
+                "Sample Photo-compressed.jpg",
+                "42.125",
+                "resize"
+            ]
+        );
+        job.switch(Tool::RemoveBackground);
+        job.background_color = "#F2EFE9".into();
+        assert_eq!(
+            job.args().unwrap(),
+            [
+                "remove-background",
+                "Sample Photo.JPEG",
+                "Sample Photo-transparent.png",
+                "28",
+                "#F2EFE9"
+            ]
+        );
+        job.background_color = "#red".into();
+        assert!(job.args().is_err());
+    }
+
+    #[test]
+    fn image_tools_resize_jpeg_to_png_in_the_desktop() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let source = dir.path().join("landscape.jpg");
+        image::RgbImage::from_pixel(32, 24, image::Rgb([22, 44, 66])).save(&source)?;
+        let original = std::fs::read(&source)?;
+        let ctx = egui::Context::default();
+        configure(&ctx);
+        let mut app = Clerk::default();
+        let first = ctx.run(
+            RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    vec2(900.0, 660.0),
+                )),
+                ..Default::default()
+            },
+            |ctx| app.show(ctx),
+        );
+        let _ = ctx.run(click(&first, "IMAGE TOOLS"), |ctx| app.show(ctx));
+        let tools = ctx.run(RawInput::default(), |ctx| app.show(ctx));
+        let _ = ctx.run(click(&tools, "Resize image"), |ctx| app.show(ctx));
+        assert!(app.job.tool == Tool::ResizeImage);
+        let selected = ctx.run(
+            RawInput {
+                dropped_files: vec![egui::DroppedFile {
+                    path: Some(source.clone()),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            },
+            |ctx| app.show(ctx),
+        );
+        app.job.pixels = [16, 16];
+        let _ = ctx.run(click(&selected, "PNG"), |ctx| app.show(ctx));
+        let resized = ctx.run(RawInput::default(), |ctx| app.show(ctx));
+        let _ = ctx.run(click(&resized, "Resize copy"), |ctx| app.show(ctx));
+        let receiver = app.worker.take().context("button did not start a job")?;
+        receiver.recv_timeout(Duration::from_secs(15))??;
+        let outcome = image::ImageReader::open(dir.path().join("landscape-resized.png"))?
+            .with_guessed_format()?;
+        assert_eq!(outcome.format(), Some(image::ImageFormat::Png));
+        assert_eq!(outcome.into_dimensions()?, (16, 12));
+        assert_eq!(std::fs::read(&source)?, original);
+        Ok(())
+    }
+
+    #[test]
+    fn image_worker_preserves_formats_enforces_size_and_clears_the_border() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let source = dir.path().join("two-colors.bmp");
+        image::RgbImage::from_fn(128, 128, |x, y| {
+            if x < 20 || y < 20 || x >= 108 || y >= 108 {
+                image::Rgb([245, 241, 232])
+            } else {
+                image::Rgb([(x * 7 + y * 3) as u8, (x * y) as u8, (x + y * 5) as u8])
+            }
+        })
+        .save(&source)?;
+        let original = std::fs::read(&source)?;
+        let ctx = egui::Context::default();
+        let mut app = Clerk::default();
+        app.job.switch(Tool::CompressImage);
+        app.job.add(vec![source.clone()])?;
+        app.job.image_type = ImageFileType::Jpeg;
+        let compressed = dir.path().join("compact.jpg");
+        app.job.output = compressed.to_string_lossy().into_owned();
+        app.job.target_kb = 2.5;
+        app.job.compress_resize = true;
+        app.start(&ctx)?;
+        app.worker
+            .take()
+            .context("compression did not start")?
+            .recv_timeout(Duration::from_secs(15))??;
+        assert!(std::fs::metadata(&compressed)?.len() <= 2_500);
+        assert_eq!(
+            image::ImageReader::open(compressed)?
+                .with_guessed_format()?
+                .format(),
+            Some(image::ImageFormat::Jpeg)
+        );
+
+        app.job.switch(Tool::ConvertImage);
+        app.job.image_type = ImageFileType::Png;
+        let converted = dir.path().join("converted.png");
+        app.job.output = converted.to_string_lossy().into_owned();
+        app.start(&ctx)?;
+        app.worker
+            .take()
+            .context("conversion did not start")?
+            .recv_timeout(Duration::from_secs(15))??;
+        assert_eq!(
+            image::open(&converted)?.to_rgb8().get_pixel(0, 0),
+            &image::Rgb([245, 241, 232])
+        );
+
+        app.job.switch(Tool::RemoveBackground);
+        app.job.add(vec![converted])?;
+        app.start(&ctx)?;
+        app.worker
+            .take()
+            .context("background removal did not start")?
+            .recv_timeout(Duration::from_secs(15))??;
+        let transparent = image::open(dir.path().join("converted-transparent.png"))?.to_rgba8();
+        assert_eq!(transparent.get_pixel(0, 0).0[3], 0);
+        assert_eq!(transparent.get_pixel(64, 64).0[3], 255);
+        assert_eq!(std::fs::read(source)?, original);
+        Ok(())
+    }
 
     #[test]
     fn advanced_tool_settings_match_the_cli() {
@@ -1695,8 +2162,9 @@ mod tests {
         assert_eq!(icon.rgba.len(), 64 * 64 * 4);
         assert_eq!(icon.rgba[3], 0);
         let pixel = |x: usize, y: usize| &icon.rgba[4 * (64 * y + x)..][..4];
-        assert_eq!(pixel(15, 32), Color32::WHITE.to_array());
-        assert_eq!(pixel(45, 32), ACCENT.to_array());
+        assert_eq!(pixel(15, 32), ACCENT.to_array());
+        assert_eq!(pixel(45, 32), SHEET.to_array());
+        assert_eq!(pixel(47, 22), FOLD.to_array());
     }
 
     #[test]

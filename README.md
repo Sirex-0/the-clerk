@@ -34,12 +34,18 @@ cargo test
 | Permanent redaction | Black out a rectangle on selected pages and build a new image-only PDF for the whole document |
 | Sign visibly | Stamp a typed name on a new copy; not a certificate or proof of identity |
 | Compare | Local HTML report for visual differences; not a semantic or accessibility comparison |
+| Resize images | Fit to bounds without distortion or stretch to exact pixel dimensions |
+| Convert images | Still JPEG, PNG, WebP or BMP; JPEG output uses a white background for transparency |
+| Compress images | Hard decimal KB maximum (1 KB = 1,000 bytes); optionally reduce resolution |
+| Remove image background | Edge-connected removal for near-solid JPEG/PNG backdrops, exported as transparent PNG |
 
 Find & Replace changes supported text rather than drawing a cover over it. It cannot edit scans, outlined text, encrypted files, or every font and layout. Cropping, overwriting text, watermarks, and page numbers are not redaction. Redaction permanently removes pixels in the selected rectangle in a new copy and flattens every page, discarding selectable text, links, forms, and metadata. Review that output before sharing. The Clerk does not perform OCR. Keep source documents and inspect exported files before relying on them. Edit only unsigned copies. Page selection and merging produce page-only documents, not full copies of metadata, bookmarks, attachments, or forms. Review Excel PDFs before sharing: hidden rows or columns in visible sheets can be included. Only use trusted Office inputs: LibreOffice runs in a fresh profile, not a network sandbox.
 
+Image compression produces no output when the limit cannot be met with the chosen format and resize settings. Formats such as PNG and WebP use lossless encoding here; a smaller resolution may be needed to meet a tight cap. If the unchanged original already fits, its metadata can remain. Plain-background removal is color-based, not an AI cutout tool for complex scenes.
+
 ## Interface
 
-The light desktop workspace uses a grouped tool rail, a file queue, and one primary action for the active task. The design pass used [Impeccable’s product UI guidance](https://github.com/pbakaus/impeccable); Impeccable is not a runtime dependency.
+The light desktop workspace uses warm paper, dark ink text, and ink-blue accents. The app mark is a rounded paper ribbon bent into a C, with a lighter-blue folded corner. Its grouped tool rail, file queue, and single primary action keep the current task in view. The design pass used [Impeccable’s product UI guidance](https://github.com/pbakaus/impeccable); Impeccable is not a runtime dependency.
 
 ## CLI examples
 
@@ -63,4 +69,8 @@ cargo run -- replace-text original.pdf updated.pdf "Old title" "New title" 1
 cargo run -- stamp-signature original.pdf signed-copy.pdf "Example Name" 1
 cargo run -- compare original.pdf updated.pdf compare.html
 cargo run -- redact original.pdf redacted.pdf 30 40 110 25 144 1
+cargo run -- resize-image photo.png small.png 800 600 fit
+cargo run -- convert-image photo.png photo.webp webp
+cargo run -- compress-image photo.png upload.jpg 100 resize
+cargo run -- remove-background headshot.jpg cutout.png 28
 ```

@@ -4,9 +4,11 @@ use std::path::{Path, PathBuf};
 use anyhow::{bail, Context, Result};
 
 pub mod advanced;
+pub mod background;
 pub mod compare;
 pub mod edit;
 pub mod html;
+pub mod image_tools;
 pub mod images;
 pub mod office;
 pub mod optimize;
@@ -33,7 +35,11 @@ const HELP: &str = "The Clerk — local PDF tools
   compare LEFT.pdf RIGHT.pdf REPORT.html
   redact IN.pdf OUT.pdf LEFT TOP WIDTH HEIGHT DPI [PAGES]
   protect IN.pdf OUT.pdf   (user password and owner password on two separate stdin lines)
-  unlock IN.pdf OUT.pdf    (known password on stdin)";
+  unlock IN.pdf OUT.pdf    (known password on stdin)
+  resize-image IN OUT WIDTH HEIGHT [fit|stretch]
+  convert-image IN OUT jpg|png|webp|bmp
+  compress-image IN OUT MAX_KB [resize]
+  remove-background IN OUT.png [TOLERANCE] [COLOR]";
 
 pub fn run(args: &[String]) -> Result<()> {
     let words: Vec<&str> = args.iter().map(String::as_str).collect();
@@ -154,9 +160,76 @@ pub fn run(args: &[String]) -> Result<()> {
             let password = password_line(&mut reader)?;
             security::unlock(Path::new(input), Path::new(output), &password)?;
         }
+        ["resize-image", input, output, width, height, chosen @ ..] => {
+            let mode = match chosen {
+                [] | ["fit"] => image_tools::ResizeMode::Fit,
+                ["stretch"] => image_tools::ResizeMode::Stretch,
+                _ => bail!("Resize mode must be fit or stretch"),
+            };
+            image_tools::resize(
+                Path::new(input),
+                Path::new(output),
+                width.parse().context("Invalid width")?,
+                height.parse().context("Invalid height")?,
+                mode,
+            )?;
+        }
+        ["convert-image", input, output, format] => image_tools::convert(
+            Path::new(input),
+            Path::new(output),
+            image_tools::Format::from_name(format)?,
+        )?,
+        ["compress-image", input, output, kb, chosen @ ..] => {
+            let allow_resize = match chosen {
+                [] => false,
+                ["resize"] => true,
+                _ => bail!("Use resize to allow a smaller resolution"),
+            };
+            image_tools::compress(
+                Path::new(input),
+                Path::new(output),
+                parse_kb(kb)?,
+                allow_resize,
+            )?;
+        }
+        ["remove-background", input, output, options @ ..] => {
+            let (tolerance, color) = match options {
+                [] => (background::DEFAULT_TOLERANCE, None),
+                [tolerance] => (tolerance.parse().context("Invalid tolerance")?, None),
+                [tolerance, color] => (
+                    tolerance.parse().context("Invalid tolerance")?,
+                    Some(background::parse_hex_color(color)?),
+                ),
+                _ => bail!("Expected a tolerance and optional #RRGGBB background color"),
+            };
+            background::remove_background(Path::new(input), Path::new(output), color, tolerance)?;
+        }
         _ => bail!("Invalid command or arguments.\n{HELP}"),
     }
     Ok(())
+}
+
+fn parse_kb(value: &str) -> Result<u64> {
+    let (whole, fraction) = value.split_once('.').unwrap_or((value, ""));
+    if whole.is_empty()
+        || !whole.bytes().all(|b| b.is_ascii_digit())
+        || fraction.len() > 3
+        || !fraction.bytes().all(|b| b.is_ascii_digit())
+        || value.ends_with('.')
+    {
+        bail!("Enter a positive KB limit (up to three decimal places)");
+    }
+    let whole: u64 = whole.parse().context("Invalid KB limit")?;
+    let mut bytes = whole.checked_mul(1000).context("KB limit is too large")?;
+    if !fraction.is_empty() {
+        bytes = bytes
+            .checked_add(fraction.parse::<u64>()? * 10_u64.pow(3 - fraction.len() as u32))
+            .context("KB limit is too large")?;
+    }
+    if bytes == 0 {
+        bail!("The KB limit must be at least one byte");
+    }
+    Ok(bytes)
 }
 
 fn optional_pages(words: &[&str]) -> Result<Vec<u32>> {
@@ -224,6 +297,24 @@ fn parse_pages(s: &str) -> Result<Vec<u32>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn parses_decimal_kb_without_rounding_above_cap() {
+        assert_eq!(parse_kb("4.125").unwrap(), 4125);
+        assert_eq!(parse_kb("0.001").unwrap(), 1);
+        assert_eq!(parse_kb("48").unwrap(), 48000);
+        for invalid in [
+            "0",
+            "0.0001",
+            "-1",
+            "2.",
+            ".2",
+            "NaN",
+            "18446744073709551615",
+        ] {
+            assert!(parse_kb(invalid).is_err(), "{invalid}");
+        }
+    }
+
     #[test]
     fn validates_page_list() {
         assert_eq!(parse_pages("3, 1,2").unwrap(), [3, 1, 2]);

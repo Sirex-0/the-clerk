@@ -15,7 +15,7 @@ flate2 = "1"
 lopdf_sec = { package = "lopdf", version = "0.48", default-features = false }
 lopdf = "0.38"
 tempfile = "3"
-image = { version = "0.25", default-features = false, features = ["jpeg"] }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "bmp"] }
 zip = { version = "2.4.2", default-features = false, features = ["deflate"] }
 calamine = "0.31"
 scraper = { version = "0.23", default-features = false }

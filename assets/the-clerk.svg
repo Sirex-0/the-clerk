@@ -1,5 +1,8 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-labelledby="title">
   <title id="title">The Clerk</title>
-  <rect width="64" height="64" rx="15" fill="#006857"/>
-  <path d="M45 21C41.5 17.7 37 16 32 16C22.5 16 15.5 22.9 15.5 32S22.5 48 32 48C37 48 41 46.3 44 43" fill="none" stroke="#fff" stroke-width="8" stroke-linecap="round"/>
+  <rect width="64" height="64" rx="15" fill="#fefcf6"/>
+  <path d="M45 21C41.5 17.7 37 16 32 16C22.5 16 15.5 22.9 15.5 32S22.5 48 32 48C37 48 41 46.3 44 43" fill="none" stroke="#193d73" stroke-width="11"/>
+  <circle cx="44" cy="43" r="5.5" fill="#193d73"/>
+  <path d="M48.77 17L41.23 25 51.1 24.2Z" fill="#8bb1e2"/>
+  <path d="M48.77 17L41.23 25" stroke="#31578c" stroke-width="1.2"/>
 </svg>

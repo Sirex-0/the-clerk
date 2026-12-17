@@ -356,3 +356,68 @@ fn typed_signature_defaults_to_first_page() {
     assert!(pdf.extract_text(&[1]).unwrap().contains("Example Name"));
     assert!(!pdf.extract_text(&[2]).unwrap().contains("Example Name"));
 }
+
+#[test]
+fn image_tools_resize_convert_and_keep_the_output_under_a_hard_cap() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("source.png");
+    let fit = dir.path().join("fit.png");
+    let converted = dir.path().join("photo.webp");
+    let compressed = dir.path().join("small.jpg");
+    let mut pixels = image::RgbImage::new(160, 120);
+    for (x, y, p) in pixels.enumerate_pixels_mut() {
+        *p = image::Rgb([(x * 7 + y * 3) as u8, (x * y + 63) as u8, (y * 11) as u8]);
+    }
+    pixels.save(&source).unwrap();
+    let original = fs::read(&source).unwrap();
+    clerk(&[
+        "resize-image",
+        source.to_str().unwrap(),
+        fit.to_str().unwrap(),
+        "80",
+        "80",
+        "fit",
+    ]);
+    let resized = image::image_dimensions(fit).unwrap();
+    assert_eq!(resized, (80, 60));
+    clerk(&[
+        "convert-image",
+        source.to_str().unwrap(),
+        converted.to_str().unwrap(),
+        "webp",
+    ]);
+    assert_eq!(image::image_dimensions(converted).unwrap(), (160, 120));
+    clerk(&[
+        "compress-image",
+        source.to_str().unwrap(),
+        compressed.to_str().unwrap(),
+        "4.125",
+        "resize",
+    ]);
+    assert!(fs::metadata(compressed).unwrap().len() <= 4125);
+    assert_eq!(fs::read(source).unwrap(), original);
+}
+
+#[test]
+fn image_background_removal_produces_real_transparency() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("simple.png");
+    let output = dir.path().join("transparent.png");
+    let mut pixels = image::RgbaImage::from_pixel(60, 40, image::Rgba([251, 250, 249, 255]));
+    for x in 12..48 {
+        for y in 8..32 {
+            pixels.put_pixel(x, y, image::Rgba([47, 63, 92, 255]));
+        }
+    }
+    pixels.save(&input).unwrap();
+    clerk(&[
+        "remove-background",
+        input.to_str().unwrap(),
+        output.to_str().unwrap(),
+        "20",
+        "#fbfaf9",
+    ]);
+    let result = image::open(output).unwrap().to_rgba8();
+    assert_eq!(result.get_pixel(0, 0).0[3], 0);
+    assert_eq!(result.get_pixel(30, 20).0, [47, 63, 92, 255]);
+}
